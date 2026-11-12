@@ -63,4 +63,4 @@ follow-up change `add-minidisk-songs`. Findings in `research/elevated-synth.md` 
   Add them to the songs page "TBC 4K intros" group, `NOTICE.md`, `project/music/NOTICE.md`, and
   `research/music-permissions.md` (extend the Puryx/Mentor request).
 - [x] 6.4 Docs: `docs/synth/elevated.md` build rules, `tools/AGENTS.md`, `crates/synth-convert` records.
-- [ ] 6.5 `cargo test --workspace && bun test`; `scripts/build-daw.sh && scripts/build-songs.sh`; site rebuilt.
+- [x] 6.5 `cargo test --workspace && bun test`; `scripts/build-daw.sh && scripts/build-songs.sh`; site rebuilt.
