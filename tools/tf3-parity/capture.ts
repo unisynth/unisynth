@@ -73,7 +73,8 @@ export function compareCapture(ours: Audio, cap: Audio, windowS = CAPTURE_TOL.wi
   const windows: CaptureReport["windows"] = [];
   for (let s = 0; s + win / 2 < x.length; s += win) {
     const yo = s + shift;
-    if (yo < 0 || y.length - yo < win / 2) break;
+    if (yo < 0) continue; // before the capture's start: the next windows still compare (change add-tbc-4k-songs)
+    if (y.length - yo < win / 2) break;
     const al = windowAlign(x.subarray(s, s + win), y.subarray(yo, yo + win), L);
     windows.push({ start: (s * FLUX_HOP) / rate, lag: al.lag * FLUX_HOP, corr: al.corr });
   }

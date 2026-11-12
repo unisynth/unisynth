@@ -37,7 +37,9 @@ when its material is absent. Spec: `research/tunefish3-functional-spec.md`.
 - `capture.ts <ours.wav> <capture.wav|slug>`: `compareCapture(ours, cap, windowS = 30)` → `CaptureReport` (`offset`,
   `gainDb`, per-window `lag`/`corr`, octave `bands` ≤ 8 kHz, `onsets` = windows whose timing agrees, `pass`),
   `firstSound`, `formatCapture`, `CAPTURE_TOL` (4 dB, 768 frames, 90 % windows, corr ≥ 0.5, ±0.5 s). Onset curves
-  (`novelty(onsetFlux)`) are computed once per whole signal; slicing per window adds a false onset at each cut.
+  (`novelty(onsetFlux)`) are computed once per whole signal; slicing per window adds a false onset at each cut. A
+  capture whose music starts before ours skips only the windows before its start (it broke off all windows before;
+  add-tbc-4k-songs).
 - Tests: `e3prj.test.ts` (names/ranges, `fi`, quantise, project + errors, preset, features, survey skip),
   `render-ref.test.ts` (`oneNoteProject` helper; skip paths; one-note render non-silent when the renderer exists),
   `capture.test.ts` (first sound, delayed quieter copy passes, other material fails timing, skip paths).

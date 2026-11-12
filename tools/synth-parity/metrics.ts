@@ -102,7 +102,7 @@ export function loudness(a: Audio): number {
 
 // ---------- spectrum ----------
 
-function fft(re: Float64Array, im: Float64Array): void {
+export function fft(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;
@@ -124,7 +124,7 @@ function fft(re: Float64Array, im: Float64Array): void {
   }
 }
 
-function mono(a: Audio): Float32Array {
+export function mono(a: Audio): Float32Array {
   const m = new Float32Array(a.ch[0].length);
   for (const c of a.ch) for (let i = 0; i < m.length; i++) m[i] += c[i] / a.ch.length;
   return m;

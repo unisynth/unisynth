@@ -31,6 +31,14 @@ describe("tf3 capture check", () => {
     expect(r.pass).toBe(true);
   }, 30000);
 
+  test("a capture whose music starts earlier skips only the windows before it (change add-tbc-4k-songs)", () => {
+    const r = compareCapture(bursts(44100), bursts(0), 4);
+    expect(Math.abs(r.offset + 44100)).toBeLessThanOrEqual(64);
+    expect(r.windows.length).toBe(2); // the window at 0 s lies before the capture's start
+    expect(r.windows[0].start).toBeCloseTo(4, 2);
+    expect(r.pass).toBe(true);
+  }, 30000);
+
   test("a capture of different material fails timing", () => {
     const tone: Audio = { rate: 44100, ch: bursts(0).ch.map((c) => c.map((_, i) => Math.sin(i * 0.05) * 0.1)) };
     const r = compareCapture(bursts(0), tone, 4);

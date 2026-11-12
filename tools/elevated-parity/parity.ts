@@ -4,10 +4,12 @@
 // above a 24 dB floor, timing by onset-strength alignment: correlation ≥ 0.5 within the onset window; peak-picked onsets
 // are listed, not judged, as there), both renders cut to the shorter one. With --solo, every synth machine is also compared alone (converter
 // --solo k against the reference's SOLO=1 renders). With --capture, the converted song is also checked against the
-// YouTube capture (capture.ts). Writes report.md (metrics, never audio) next to this file.
+// YouTube capture (capture.ts). Every row with a pitch is also pitch-checked (pitch.ts: within ±0.05 semitones of the
+// reference, and of the capture with --capture; renders without one, noise and drums, are not judged; change
+// add-tbc-4k-songs). Writes report.md (metrics, never audio) next to this file.
 //
-//   bun tools/elevated-parity/parity.ts [--solo] [--capture] [--report path] [song…]     songs: atrium, elevated, receptor
-//   ELEVATED_SRC / ELEVATED_REF / RECEPTOR_SRC as in build-ref.sh; run build-ref.sh (SOLO=1 for --solo) first
+//   bun tools/elevated-parity/parity.ts [--solo] [--capture] [--report path] [song…]     songs: atrium, elevated, receptor, sincere, haumea, nucleophile
+//   ELEVATED_SRC / ELEVATED_REF / RECEPTOR_SRC / TBC_SRC as in build-ref.sh; run build-ref.sh (SOLO=1 for --solo) first
 // Exit 0 when every song that ran passed, or when the sources or reference renders are absent (skipped); 1 on a failure.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,22 +17,28 @@ import { join, resolve } from "node:path";
 import { type Audio, compare, DEFAULT_TOL, readWav, type Report, type Tolerance } from "../synth-parity/metrics.ts";
 import { BAND_FLOOR_DB, MIN_ALIGNMENT } from "../unisynth-parity/parity.ts";
 import { capturesDir, checkCapture } from "./capture.ts";
+import { PITCH_MIN_CONTRAST, PITCH_TOL, pitchDetail } from "./pitch.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 export const PROFILE = "fast";
-export const SONGS = ["atrium", "elevated", "receptor"] as const;
+export const SONGS = ["atrium", "elevated", "receptor", "sincere", "haumea", "nucleophile"] as const;
 export const TOL: Tolerance = { ...DEFAULT_TOL, bandFloorDb: BAND_FLOOR_DB, onsetAlignment: MIN_ALIGNMENT };
 
 export const srcDir = () => process.env.ELEVATED_SRC ?? join(homedir(), "Downloads/zenekk/TBC - Atrium");
 export const refDir = () => process.env.ELEVATED_REF ?? "/tmp/elevated-ref";
 /** Receptor's intro (its exe; build-ref.sh carves music.asm/music.h beside it). */
 export const receptorDir = () => process.env.RECEPTOR_SRC ?? join(homedir(), "Downloads/zenekk/TBC-Receptor");
+/** The other carved intros' parent directory (change add-tbc-4k-songs). */
+export const tbcDir = () => process.env.TBC_SRC ?? join(homedir(), "Downloads/zenekk");
+/** Carved songs other than Receptor: song → its intro's directory under tbcDir(). */
+export const CARVED: Record<string, string> = { sincere: "TBC-Sincere", haumea: "TBC-Haumea", nucleophile: "TBC-Nucleophile" };
 
 /** A song's music.asm (its music.h sits beside it). */
 export function musicAsm(song: string): string {
   if (song === "atrium") return join(srcDir(), "music.asm");
   if (song === "elevated") return join(refDir(), "elevated-src/src/music.asm");
   if (song === "receptor") return join(receptorDir(), "music.asm");
+  if (song in CARVED) return join(tbcDir(), CARVED[song], "music.asm");
   throw new Error(`unknown song ${song}`);
 }
 
@@ -53,10 +61,14 @@ export interface Row {
   report?: Report;
   capture?: string;
   capturePass?: boolean;
+  /** Semitones above the reference, and above the capture (song rows with --capture); undefined without a pitch. */
+  pitch?: number;
+  capturePitch?: number;
   warnings?: string[];
 }
 
-export const passes = (r: Row) => !r.error && !!r.report?.pass && r.capturePass !== false;
+const pitchOk = (x?: number) => x === undefined || Math.abs(x) <= PITCH_TOL;
+export const passes = (r: Row) => !r.error && !!r.report?.pass && r.capturePass !== false && pitchOk(r.pitch) && pitchOk(r.capturePitch);
 
 /** Songs whose sources and reference render are present; the rest are reported as skipped. */
 export function available(names: string[]): { run: string[]; skipped: string[] } {
@@ -77,12 +89,16 @@ function runOne(song: string, work: string, solo?: number): Row {
   const name = solo === undefined ? song : `${song}/solo${solo}`;
   const tag = solo === undefined ? song : `${song}-solo${solo}`;
   const conv = join(work, `${tag}.song`), ours = join(work, `${tag}_unisynth.wav`);
-  const c = sh([bin, "elevated", musicAsm(song), conv, ...(solo === undefined ? [] : ["--solo", String(solo)])]);
+  // every song is a known build: its table and note rules (change add-tbc-4k-songs)
+  const c = sh([bin, "elevated", musicAsm(song), conv, "--build", song, ...(solo === undefined ? [] : ["--solo", String(solo)])]);
   if (!c.ok) return { name, error: `convert: ${c.err.split("\n").pop()}` };
   const u = sh([render, conv, ours]);
   if (!u.ok) return { name, error: `render: ${u.err.slice(-300)}` };
   const row: Row = { name, warnings: c.err.split("\n").filter((l) => /warning/i.test(l)) };
-  row.report = judge(readWav(ours), readWav(refWav(song, solo)));
+  const [o, ref] = [readWav(ours), readWav(refWav(song, solo))];
+  row.report = judge(o, ref);
+  const pd = pitchDetail(o, ref);
+  row.pitch = pd.contrast >= PITCH_MIN_CONTRAST ? pd.shift : undefined;
   return row;
 }
 
@@ -96,17 +112,18 @@ export function formatReport(rows: Row[], skipped: string[]): string {
     "",
   ];
   if (skipped.length) L.push(`Skipped (sources or reference render absent): ${skipped.join(", ")}.`, "");
-  L.push(`${rows.filter(passes).length} of ${rows.length} pass.`, "", "| render | result | loudness Δ dB | worst band Δ dB | alignment corr | capture | notes |", "|---|---|---:|---:|---|---|---|");
+  L.push(`${rows.filter(passes).length} of ${rows.length} pass.`, "", "| render | result | loudness Δ dB | worst band Δ dB | alignment corr | pitch st (ref / capture) | capture | notes |", "|---|---|---:|---:|---|---|---|---|");
   for (const r of rows) {
     if (r.error || !r.report) {
-      L.push(`| ${r.name} | ERROR | | | | | ${r.error ?? "no report"} |`);
+      L.push(`| ${r.name} | ERROR | | | | | | ${r.error ?? "no report"} |`);
       continue;
     }
     const rep = r.report;
     const worst = rep.bands.filter((b) => Number.isFinite(b.diff)).reduce((m, b) => (Math.abs(b.diff) > Math.abs(m.diff) ? b : m), rep.bands[0]);
     const cap = r.capturePass === undefined ? "" : r.capturePass ? "PASS" : "FAIL";
     const al = rep.onsets.corr === undefined ? "" : f2(rep.onsets.corr);
-    L.push(`| ${r.name} | ${passes(r) ? "PASS" : "FAIL"} | ${f2(rep.loudness.diff)} | ${f2(worst.diff)} @ ${worst.fc} | ${al} | ${cap} | ${(r.warnings ?? []).length ? `${r.warnings!.length} converter warning(s)` : ""} |`);
+    const pt = r.pitch === undefined ? "no pitch" : `${f2(r.pitch)}${r.capturePitch === undefined ? "" : ` / ${f2(r.capturePitch)}`}`;
+    L.push(`| ${r.name} | ${passes(r) ? "PASS" : "FAIL"} | ${f2(rep.loudness.diff)} | ${f2(worst.diff)} @ ${worst.fc} | ${al} | ${pt} | ${cap} | ${(r.warnings ?? []).length ? `${r.warnings!.length} converter warning(s)` : ""} |`);
   }
   return L.join("\n") + "\n";
 }
@@ -135,15 +152,17 @@ function main() {
       if (existsSync(cap)) {
         const c = checkCapture(join(work, `${song}_unisynth.wav`), cap);
         [row.capture, row.capturePass] = [c.text, c.pass];
+        const cp = pitchDetail(readWav(join(work, `${song}_unisynth.wav`)), readWav(cap));
+        row.capturePitch = cp.contrast >= PITCH_MIN_CONTRAST ? cp.shift : undefined;
       }
     }
     rows.push(row);
-    console.log(`${row.name}: ${passes(row) ? "PASS" : "FAIL"} ${row.error ?? ""}`);
+    console.log(`${row.name}: ${passes(row) ? "PASS" : "FAIL"} pitch ${row.pitch?.toFixed(2) ?? "none"}${row.capturePitch === undefined ? "" : ` / capture ${row.capturePitch.toFixed(2)}`} ${row.error ?? ""}`);
     if (row.capture) console.log(row.capture);
     for (let k = 0; solos && existsSync(refWav(song, k)); k++) {
       const s = runOne(song, work, k);
       rows.push(s);
-      console.log(`${s.name}: ${passes(s) ? "PASS" : "FAIL"} ${s.error ?? ""}`);
+      console.log(`${s.name}: ${passes(s) ? "PASS" : "FAIL"} pitch ${s.pitch?.toFixed(2) ?? "none"} ${s.error ?? ""}`);
     }
   }
   writeFileSync(reportPath, formatReport(rows, skipped));

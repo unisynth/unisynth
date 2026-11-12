@@ -75,8 +75,10 @@ state block.
 
 Synth machine k reads rows `k·NUM_ROWS …` of the sequence. Step s of row r starts at frame `(16r + s)·step`.
 
-- **Pitch:** note byte n (1–126) is MIDI note n. The frequency starts at 8.1758 Hz / 44 100 and is multiplied `2n`
-  times by `2^(1/24)`.
+- **Pitch:** note byte n (1–126) is MIDI note **n − 1**. The frequency starts at `note_freq_start` = 1.749869973·10⁻⁴
+  cycles per sample and is multiplied `2n` times by `2^(1/24)`. That start is 7.7168 Hz at 44 100 Hz, a semitone below
+  MIDI 0's 8.1758 Hz, though the source comment says "8.175798916/SAMPLE_RATE". Until change add-tbc-4k-songs (§13) the
+  converter mapped byte n to MIDI n, and every converted song played a semitone sharp.
 - **Note 0** renders nothing, so whatever is already in the buffer stays.
 - **Note `0x7F`** renders the note with all envelope steps zero. That writes silence for the instrument's full
   envelope length, which is a cut.
@@ -332,3 +334,78 @@ Ruled out for solos 6/7: synth 6's pair detune 2.002 (clamped to the encoding's 
 player interpolated the ramp from the previous point, often seconds earlier, and bent the notes before every glide.
 Solo 5 was −5.8 dB at 63 Hz. After the fix it is −1.85 dB; with all glide flags cleared it is −1.5 dB, the patch's
 baseline. The test is `notes_before_a_glide_keep_their_pitch`.
+
+## 13. More TBC 4ks: Sincere, Haumea, Nucleophile, Minidisk (change add-tbc-4k-songs, 2026-11-12)
+
+TBC's whole pouet list (group 1623) was surveyed; `~/Downloads/zenekk/TBC-4k-inventory.md` lists each intro and its
+synth. Four Crinkler 4ks from 2007–2008 carry Mentor's synth with music by Puryx: Sincere, Haumea, Nucleophile and
+Minidisk. All were unpacked with `crinkler-unpack.py` (base 0x410000).
+
+**The builds.** Instruction by instruction against Receptor's build (addresses normalised):
+
+| | Sincere | Haumea | Nucleophile |
+|---|---|---|---|
+| release | Solskogen 2008, 2nd combined intro, pouet 51003 | Function 2008, 1st combined 4k, pouet 51775 (with Loonies, Excess) | Assembly 2008, 1st PC 4k, pouet 51114 (with Portal Process) |
+| `generateMusic` / tree / output / frames | 0x42015C / 0x421638 / 0xC71108 / 0x9A0000 | 0x420159 / 0x4219F7 / 0x49F0400 / 0x750000 | 0x4209D3 / 0x421810 / 0xF28F00 / 0x450000 |
+| machine table | 8 at 0x421618 | 7 at 0x421FA8 (no atan) | 8 at 0x4217C8 |
+| effects, oscillator, noise, data block | identical (the mixer's stack size aside) | identical | identical |
+| synth machine | Atrium's, no note-stop check (0x7F plays MIDI 126), per-note counters for the visuals | as Sincere, without counters | a gate cut on 0x7F only (0xFF would play), counters |
+| step / rows | 5410 / 116 (227.7 s) | 5610 (an `add edi, step·8`) / 85 (173.0 s) | 4410 / 64 (102.4 s) |
+| song | 8 synths, 49 patterns, no byte ≥ 0x7F | 10 synths, 33 patterns, no byte ≥ 0x7F | 7 synths, 35 patterns, 19 cuts |
+| capture | Annikras `G7O0NmA_dDo` | `LTX2ILzTL6Y` (pouet's link) | `89_lx_8hW2s` |
+
+`synth-convert elevated --build <song>` selects the table and the note rules: `cut` (0x7F/0xFF stop the note) and
+`glide` (bit 7 is Receptor's glide flag). Sincere and Haumea read neither; Nucleophile reads cuts as Atrium.
+
+**Call transform.** Nucleophile's unpacked code starts with Crinkler's call-detransform stub: it scans from the code
+start for 0x3A E8 bytes whose dword fits 16 bits and turns each into `sign16(dword − its address)`. The dump is taken
+before the stub runs, so its calls pointed into the visuals; `crinkler-unpack.py` now runs the stub on the dump
+(`detransform`; 186 bytes changed in Nucleophile, none in the others).
+
+**The capture check.** Nucleophile's capture starts its music 0.88 s before ours, and the shared window loop
+(`tools/tf3-parity/capture.ts`) broke off at the first window instead of skipping it: no window was compared. It skips
+it now. Haumea's reference matches its capture in every band (within 0.18 dB) and all six windows share one lag
+(−320 frames), but only 3 of 6 correlate ≥ 0.5 (an ambient, onset-poor song): the timing rule's 60 % fails.
+
+**Pitch: every conversion played a semitone sharp.** `note_freq_start` = 1.749869973·10⁻⁴ cycles per sample is 7.7168
+Hz, a semitone below MIDI 0, whatever the source comment says (§4). The converter had mapped byte n to MIDI n. A
+log-frequency LTAS cross-correlation (`tools/elevated-parity/pitch.ts`) put Atrium, Elevated and Sincere +1.00
+semitone above both the reference and the capture, and Receptor's tonal solo 5 too (its full mix read 0: drums and
+noise dominate). The reference against its capture read 0.00 for every song. The octave bands and onset alignment
+barely see a uniform semitone, so every earlier parity passed. Byte n is MIDI n − 1 now, and `parity.ts` judges the
+pitch of every row (within 0.05 semitone), skipping renders without one (noise, drums: contrast below 0.05).
+
+**Engine limit: detune above 2.** A pair's copy A runs at `φ·(2 − d)`; with d > 2 it runs backwards, a slow wave. The
+engine stores `d = 2p` with p in 0..1 (the chunk loader rejects anything else), so the converter clamps d to 2 and copy
+A becomes a constant. Sincere's synth 0 (d 2.002, 2.0078), 3 and 4 (2.005) and Receptor's synth 6 (2.002) do this.
+Setting d to 2.0 in the dump, so both sides render the same constant, brought Sincere's solo 0 from −6.75 dB to within
+2 dB at 63–250 Hz: the clamp is its band difference. Holding d > 2 needs an engine change (not in this change).
+
+**Minidisk** (The Meltdown 2007, three tracks) is an earlier generation: a streaming renderer (`0x420322`, state at
+0x4301AC, 0x11B0 chunks, a chunk table at 0x420B04) runs a machine list at 0x420CBC whose records are
+`[opcode][u16 size][params]` and keep state between blocks; the synth machine differs too. It needs its own format
+reading.
+
+**Parity after the pitch fix** (`parity.ts --solo --capture`, 2026-11-12, `tools/elevated-parity/report.md`; 58 of 67
+rows pass; pitch in semitones against the reference / the capture, "no pitch" for renders without one):
+
+| song | loudness Δ dB | worst band Δ dB | alignment | pitch | capture |
+|---|---:|---:|---:|---|---|
+| Atrium | 0.06 | 0.78 @ 1 kHz | 0.99 | 0.00 / 0.00 | PASS |
+| Elevated | −0.01 | −0.04 @ 16 kHz | 0.94 | 0.00 / 0.00 | PASS |
+| Receptor | 0.03 | −0.23 @ 16 kHz | 0.99 | no pitch | PASS |
+| Sincere | 0.08 | −0.35 @ 1 kHz | 0.74 | 0.00 / 0.00 | PASS |
+| Haumea | −0.03 | 0.29 @ 8 kHz | 0.96 | 0.00 / 0.00 | timing inconclusive (3/6 windows; bands ≤ 0.50 dB) |
+| Nucleophile | 0.00 | 0.08 @ 1 kHz | 0.97 | 0.00 / 0.00 | PASS |
+
+The pitch fix moved every song closer: Atrium's worst band from 1.08 to 0.78 dB, Elevated's from 0.51 to 0.04 dB,
+Receptor's from 0.86 to 0.23 dB, and Receptor's solos 8 and 14 (slow pads that failed alignment) now pass. The nine
+rows that fail are of two kinds:
+- **Detune above 2** (the engine limit above): Sincere solos 0 and 4, Haumea solo 2, Receptor solos 6 and 7 (7 fails
+  only its pitch, 0.06: the clamped copy A skews the spectrum). With d set to 2.0 on both sides, Sincere's solo 4
+  passes (bands ≤ 0.10 dB, alignment 0.52) and solo 0's low bands come within 2 dB.
+- **Slow pads, alignment only** (as Receptor's §12): Sincere solo 1 (attack 49 152 frames; corr 0.30, bands ≤ 2.91 dB),
+  Haumea solo 4 (attack 69 632; 0.41, ≤ 1.80 dB), Elevated solo 6 (0.39; bands now ≤ 0.01 dB).
+
+Atrium, Elevated and Receptor were republished with the corrected pitch (`make-demos.py`), and their descriptions say
+that the earlier versions played a semitone sharp.
