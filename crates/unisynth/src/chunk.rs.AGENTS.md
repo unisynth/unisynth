@@ -24,3 +24,5 @@ Pull-only (not auto-injected).
 
 - Instrument chunk v3 (v4 = + speech text): `Chunk::parse` validates once (sorted index/f32 pairs, ≤ 255 GSM samples);
 - `values()`, `pairs()`, `sample*`, `text()`, `wide()`; host `encode*`; escapes (index ≥ 240, count ≥ 255) need `us-chunk-wide`; versions 1/2 → `UnknownVersion`.
+
+- add-poespack-softsynth: record engine types (`osc::record`); see the directory row and `docs/synth/unisynth.md` "Record types". See change: add-poespack-softsynth.

@@ -436,6 +436,8 @@ pub struct Voice<'a> {
     pts: [Option<&'a mut Pts>; pm::OSC_SLOTS],
     /// The instrument's PAD table of each PAD slot (shared by the voices).
     pads: [Option<&'a [f32]>; pm::OSC_SLOTS],
+    /// Pool-backed per-voice state of the record slots (change add-poespack-softsynth, design D4).
+    rec: [Option<&'a mut osc::RecRun<'a>>; pm::OSC_SLOTS],
     /// Sample data of the sampler slots (a DLS-instrument slot holds the region its last note-on picked).
     smp: [Sample<'a>; pm::OSC_SLOTS],
     /// The instruments of the DLS-instrument slots.
@@ -528,6 +530,7 @@ impl<'a> Voice<'a> {
             wt,
             pts,
             pads,
+            rec: [None, None, None],
             smp,
             insts,
             adj: [smp::Adj::UNITY; pm::OSC_SLOTS],
@@ -759,7 +762,7 @@ impl<'a> Voice<'a> {
         let ratio = law::ratio(p[f(pm::o::RATIO)]) + law::ratio_fine(p[f(pm::o::RATIO_FINE)]);
         // a clocked slot always tracks the note: its `TRACKING` is the age byte, its `FIXED_HZ` the word byte; an engine
         // slot's `TRACKING` is a position byte (change add-fudge-softsynth, design D2)
-        let clocked = self.slots[i].kind == Kind::Clocked || self.slots[i].kind.is_engine();
+        let clocked = self.slots[i].kind == Kind::Clocked || self.slots[i].kind.is_engine() || self.slots[i].kind.record().is_some();
         let hz = if !clocked && law::choice(p[f(pm::o::TRACKING)], 2) == 1 {
             law::fixed_hz(p[f(pm::o::FIXED_HZ)]) * hz_scale
         } else {
@@ -939,7 +942,22 @@ impl<'a> Voice<'a> {
         let mut pts = core::mem::take(&mut self.pts);
         pts.iter_mut().flatten().for_each(|p| **p = Pts::new());
         let (pads, smp, insts) = (self.pads, self.smp, self.insts);
+        let rec = core::mem::take(&mut self.rec);
         *self = Voice::new(kinds, rng, wt, pts, pads, smp, insts);
+        self.set_records(rec);
+    }
+
+    /// Hands the voice its record slots' state (the snapshots stay valid until a reset clears them).
+    pub(crate) fn set_records(&mut self, rec: [Option<&'a mut osc::RecRun<'a>>; pm::OSC_SLOTS]) {
+        self.rec = rec;
+        #[cfg(feature = "us-osc-record")]
+        self.rec.iter_mut().flatten().for_each(|r| r.reset());
+    }
+
+    /// The record slot `i`'s state (tests, the editor).
+    #[cfg(feature = "us-osc-record")]
+    pub fn record_run(&self, i: usize) -> Option<&osc::RecRun<'a>> {
+        self.rec[i].as_deref()
     }
 
     fn ramps_set(&mut self, t: &Targets) {
@@ -1108,7 +1126,7 @@ impl<'a> Voice<'a> {
         for (j, (lo, ro)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let amp = self.amp.next();
             let (mut bl, mut br, mut send, mut mono) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for (((((slot, ramps), wt), pts), pad), smp) in self
+            for ((((((slot, ramps), wt), pts), pad), smp), rec) in self
                 .slots
                 .iter_mut()
                 .zip(self.ramps.iter_mut())
@@ -1116,6 +1134,7 @@ impl<'a> Voice<'a> {
                 .zip(self.pts.iter_mut())
                 .zip(self.pads.iter())
                 .zip(self.smp.iter())
+                .zip(self.rec.iter_mut())
             {
                 if slot.kind == Kind::Off {
                     send = 0.0;
@@ -1132,6 +1151,8 @@ impl<'a> Voice<'a> {
                     let ax = [(0.0, 0.0); 2];
                     let y = osc::v2_sample(slot, ramps, mono, ax);
                     (y, y, 0.0)
+                } else if let Some(run) = rec.as_deref_mut() {
+                    osc::record_sample(slot, run, ramps)
                 } else {
                     osc::sample(slot, wt.as_deref_mut(), pts.as_deref_mut(), *pad, smp, ramps, send)
                 };
@@ -1361,6 +1382,15 @@ impl<'a, 'c> PoolVoice<NoteCx<'c>> for Voice<'a> {
                 let f = |fld: usize| sh.p[pm::osc(i, fld)];
                 let (start, back) = osc::engine::start_of(f(pm::o::TRACKING), f(pm::o::PM_OUT), f(pm::o::FEEDBACK));
                 self.slots[i].engine_start(&t.slot[i].eng, start, back);
+            }
+            // a record slot seeks the same way (change add-poespack-softsynth, design D4)
+            #[cfg(feature = "us-osc-record")]
+            if let Some(run) = self.rec[i].as_deref_mut() {
+                let f = |fld: usize| sh.p[pm::osc(i, fld)];
+                let (start, back) = osc::engine::start_of(f(pm::o::TRACKING), f(pm::o::PM_OUT), f(pm::o::FEEDBACK));
+                run.start(start, back);
+                self.slots[i].clk.h = [0.0; 4];
+                self.slots[i].clk.frac = 0.0;
             }
         }
         #[cfg(feature = "us-osc-wt")]

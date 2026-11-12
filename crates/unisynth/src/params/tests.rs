@@ -538,8 +538,16 @@ fn new_types_take_odd_positions_and_the_rest_are_gaps() {
         assert_eq!(osc_type::decode(osc_type::encode(t)), t);
         assert!(!osc_type::is_gap(t) && !osc_type::is_naive(t));
     }
+    // the record engine types (change add-poespack-softsynth) at 11–21, kinds 1–6
+    let records = [osc_type::PHRASE_VOICE, osc_type::ADDITIVE_PAD, osc_type::SINE_CHIRP, osc_type::PARTIAL_STACK, osc_type::SINE_MIX, osc_type::NOISE_BURST];
+    assert_eq!(records, [11, 13, 15, 17, 19, 21]);
+    for (k, &t) in records.iter().enumerate() {
+        assert_eq!(osc_type::record_kind(t), Some(k as u8 + 1));
+        assert_eq!(osc_type::decode(osc_type::encode(t)), t);
+    }
+    assert_eq!(osc_type::record_kind(osc_type::SWEEP_DRUM), None);
     let gaps: std::vec::Vec<usize> = (0..osc_type::COUNT + 2).filter(|&t| osc_type::is_gap(t)).collect();
-    assert_eq!(gaps, [11, 13, 15, 17, 19, 21, 23, 25, 26]);
+    assert_eq!(gaps, [23, 25, 26]);
 }
 
 #[test]

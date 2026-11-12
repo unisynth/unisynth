@@ -82,11 +82,11 @@ export function groupOf(rel: string, url = ""): string {
 export const TUNEFISH_INTROS = ["aten-hotep", "naumachia-insianis", "train-control", "transplant"];
 
 /** 4k intro songs of Mentor's synth, written by `tools/elevated-parity/make-demos.py`. */
-export const MENTOR_INTROS = ["atrium", "elevated"];
+export const MENTOR_INTROS = ["atrium", "elevated", "receptor", "sincere", "haumea", "nucleophile"];
 
 /** The 1998 GUS 64K intros whose XM samples a softsynth generated, written by `tools/xm-gen/make-demos.py` (change
  * add-fudge-softsynth; Quad's Pure and Theta join with add-poespack-softsynth). */
-export const XM_SOFTSYNTH_INTROS = ["fudge-alien-sex-clone"];
+export const XM_SOFTSYNTH_INTROS = ["fudge-alien-sex-clone", "quad-theta", "quad-pure"];
 const GUS_1998 = "GUS 64K intros, 1998 (softsynth XMs)";
 
 export const GROUPS = ["Demo songs", "64K intros and executable music (WaveSabre)", "Brain Control 64K intros (Tunefish)", "TBC 4K intros (Mentor's synth)", "The Black Lotus, 1997", GUS_1998, "Farbrausch productions", "V2M collection (via modland)"];

@@ -17,3 +17,5 @@ Pull-only (not auto-injected).
 - RBJ / notch slots whose `form` can be 1 (stored or by a lane) also report `us-flt-feedback` ("Tunefish 3's form"; add-tf3-import 6.4).
 - Reports `us-osc-pair` (type), `us-voice-drop` (`drop.rate` reach > 0), `us-env-linear` (`envN.linear` reach on); the fields' two-byte indices bring `us-chunk-wide`. See change: add-elevated-import.
 - Types 7/9 → `OSC_SHAPER_TONE`/`OSC_SWEEP_DRUM`. See change: add-fudge-softsynth.
+
+- add-poespack-softsynth: record engine types (`osc::record`); see the directory row and `docs/synth/unisynth.md` "Record types". See change: add-poespack-softsynth.

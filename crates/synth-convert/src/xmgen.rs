@@ -21,6 +21,7 @@ use crate::xm::Xm;
 use serde_json::Value;
 
 mod fudge;
+pub mod poes;
 #[cfg(test)]
 mod tests;
 
@@ -99,6 +100,11 @@ pub trait Engine: Sync {
     fn v3_type(&self) -> Option<usize> {
         None
     }
+    /// The record a record engine type plays (change add-poespack-softsynth, design D6): appended to the chunk's sample
+    /// section with the v3 type, slot 1's raw sample index naming it.
+    fn record(&self, _params: &Value) -> Option<Vec<u8>> {
+        None
+    }
     /// The instrument values playing the sample at phrase clock `clock` (Hz: sample frames per second at the
     /// track's class, `cauldron::R` × its ratio; bend and transpose carry the rest, as the clocked playback rate).
     fn instrument(&self, params: &Value, clock: f64) -> [f32; unisynth::params::old::COUNT];
@@ -125,6 +131,7 @@ pub fn engines() -> Vec<&'static dyn Engine> {
     let mut v: Vec<&'static dyn Engine> = vec![];
     v.push(&fudge::ShaperTone);
     v.push(&fudge::SweepDrum);
+    v.extend(poes::ENGINES.iter().map(|e| e as &dyn Engine));
     #[cfg(test)]
     v.push(&tests::CountFrames);
     v
@@ -356,6 +363,10 @@ impl crate::xm::convert::Source for GenSource<'_> {
     }
     fn v3_type(&self, key: usize) -> Option<usize> {
         self.gens[key].1.v3_type()
+    }
+    fn record(&self, key: usize) -> Option<Vec<u8>> {
+        let (g, e) = self.gens[key];
+        e.record(&g.params)
     }
     fn post_levels(&self) -> bool {
         false

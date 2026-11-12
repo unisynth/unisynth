@@ -320,7 +320,7 @@ fn notes_too_close_for_their_bytes() {
 }
 
 /// The committed maps (`tools/xm-gen/maps`, task 5.1): what each intro stored; against its XM when `$ZENEKK_DIR`
-/// holds them (every check passes but the engines, which arrive with their changes).
+/// holds them (every check passes).
 #[test]
 fn the_committed_maps() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/xm-gen/maps");
@@ -338,11 +338,8 @@ fn the_committed_maps() {
             eprintln!("skip: {xm} absent");
             continue;
         };
-        // Fudge's engines are built (change add-fudge-softsynth); poespack's are not yet
-        match (name, check(&m, &crate::xm::parse(&bytes).unwrap())) {
-            ("fudge-asc", r) => r.unwrap(),
-            (_, r) => assert!(r.unwrap_err().starts_with("engine `"), "{name}"),
-        }
+        // Fudge's engines (change add-fudge-softsynth) and Quad's record engines (add-poespack-softsynth) are built
+        check(&m, &crate::xm::parse(&bytes).unwrap()).unwrap();
     }
 }
 

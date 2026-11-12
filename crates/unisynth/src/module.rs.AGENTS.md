@@ -12,3 +12,5 @@ Pull-only (not auto-injected).
 - `FX_CHORUS_TF3 = 65` "us-fx-chorus-tf3" (chorus, one-tap mode; add-tf3-import 6.4).
 - 66 `OSC_PAIR`, 67 `VOICE_DROP`, 68 `ENV_LINEAR`, 69 `FX_EQ_SVF_LFO`, 70–72 `FX_DISTORTION_ATAN/SINE/KNEE`, 73–74 `FX_DELAY_PINGPONG/ALLPASS`. See change: add-elevated-import.
 - 75 `us-osc-shaper-tone`, 76 `us-osc-sweep-drum`. See change: add-fudge-softsynth.
+
+- add-poespack-softsynth: record engine types (`osc::record`); see the directory row and `docs/synth/unisynth.md` "Record types". See change: add-poespack-softsynth.

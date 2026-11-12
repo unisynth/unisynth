@@ -12,7 +12,13 @@ test("a missing engine is named from synth-convert's error", () => {
 test("pending and skipped rows do not fail a run; a failed one does", () => {
   expect(passes([{ name: "a", status: "pending" }, { name: "b", status: "skip" }, { name: "c", status: "pass" }])).toBe(true);
   expect(passes([{ name: "a", status: "pending" }, { name: "b", status: "fail" }])).toBe(false);
-  expect(formatRun([{ name: "quad-theta", status: "pending", note: "engine `poespack` not in this build yet" }], "2026-11-10")).toContain("| quad-theta | pending | – | – | engine `poespack` not in this build yet |");
+  expect(formatRun([{ name: "x", status: "pending", note: "engine `e` not in this build yet" }], "2026-11-10")).toContain("| x | pending | – | – | engine `e` not in this build yet |");
+});
+
+test("the Quad rows are judged (change add-poespack-softsynth): the committed report holds no pending row", () => {
+  const md = require("node:fs").readFileSync(join(import.meta.dir, "plain-xm-report.md"), "utf8") as string;
+  for (const name of ["fudge-asc", "quad-theta", "quad-pure"]) expect(md).toMatch(new RegExp(`\\| ${name} \\| pass \\| [-0-9.]+ dB, bands`));
+  expect(md).not.toContain("pending");
 });
 
 test("absent material skips with exit 0", () => {

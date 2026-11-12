@@ -12,8 +12,9 @@ re/qd-theta/THETA.EXE, re/qd-pure/PURE.EXE, from the scene.org archives). Missin
 Writes maps/<intro>.json and, locally, $ZENEKK_DIR/xm-gen/<intro>.reference.xm (the XM with every generated sample
 as this build generated it: the plain-XM parity's reference). maps/<intro>.json holds only the stored/generated assignment, lengths and the generators' parameters (the song's
 patch data); no code, no sample data. Fudge's records are complete: the call's frame count (the XM may keep fewer),
-the nine raw 32-bit arguments (float bit patterns, except the integer flags) and the drum's carried shaper value. The two Quad maps mark the generated
-samples `poespack` with their generation slot only: their parameters arrive with add-poespack-softsynth.
+the nine raw 32-bit arguments (float bit patterns, except the integer flags) and the drum's carried shaper value. The two Quad maps carry
+the engine records of records.py (add-poespack-softsynth): `skip` = the XM window's offset into the generator's output
+(Theta 4..26; Pure -109..-78, the window starts before it). A sample no record matches stays `poespack` with its slot.
 """
 import json, os, struct, sys
 
@@ -22,6 +23,7 @@ sys.path.insert(0, HERE)
 from emulate import Emu  # noqa: E402
 from le_unupx import unpack  # noqa: E402
 from xmsamples import xm_replace, xm_samples  # noqa: E402
+import records  # noqa: E402
 
 ZENEKK = os.path.expanduser(os.environ.get('ZENEKK_DIR', '~/Downloads/zenekk'))
 
@@ -40,12 +42,14 @@ INTROS = {
         start=0x11b5d, stop=0x11bd6, module=lambda e: e.dword(0x5a73c) + 0x4000, offset=0x4000, length=0xf37bf, buffer=0x1000000,
         seed=(0x5a70c, 0x839b7), alloc_table=0x3a6c8,
         stored={0x11d20, 0x11d6f, 0x11dc4, 0x11e19},  # one 4-bit unpack loop per stored sample
+        records=records.Theta,
     ),
     'quad-pure': dict(
         exe='re/qd-pure/PURE.EXE', xm='Quad - Pure.xm',
         start=0x10f3d, stop=0x10f94, module=lambda e: e.dword(0x99844) + 0x4000, offset=0x4000, length=0xfa3a0, buffer=0x1000000,
         seed=(0x9983c, 0x839b7), alloc_table=0x3bc2c, pokes={0x3bc00: 0x4800000},  # progress graphics to scratch
         stored={0x110c7, 0x110d0},  # the shared 4-bit unpack (two nibbles a byte)
+        records=records.Pure,
     ),
 }
 
@@ -95,6 +99,10 @@ def extract(name, c):
             carry = em.dword(esp - 0x20) if engine == 'sweep-drum' else None
             calls[em.reg(UC_EAX) - c['buffer']] = (engine, em.reg(UC_EDX), args, carry)
         e.on(addr, hook)
+    hooks = None
+    if 'records' in c:
+        hooks = records.Hooks(c['records'])
+        hooks.install(e)
     e.run(c['start'], c['stop'])
     module = c['module'](e)
     assert module == c['buffer'] + c['offset'], f'{name}: module at {module:#x}, expected {c["buffer"] + c["offset"]:#x}'
@@ -102,12 +110,19 @@ def extract(name, c):
     samples = xm_samples(xmp)
     entries, slot, replace = [], 0, {}
     by_ins = {}
+    skip = 0  # the last generated sample's window offset into its call
     for k, ((ins, kind, pcm), (at, n)) in enumerate(zip(samples, locate(buf, samples))):
         s = by_ins[ins] = by_ins.get(ins, -1) + 1
         if not pcm:
             continue
         if at < 0:
             raise SystemExit(f'{name}: instrument {ins} sample {s} not located in the module buffer')
+        if hooks and hooks.match(at) is None:
+            # located only between its neighbours (the XM's later build changed it): snap to the nearby call, with the
+            # window drift continued from the previous sample
+            near = [g for g in hooks.records if abs(at - g) < 64]
+            if near:
+                at = min(near, key=lambda g: abs(at - g)) + skip + 1
         writers = {}
         for w in e.writers[at:at + n]:
             writers[w] = writers.get(w, 0) + 1
@@ -124,6 +139,12 @@ def extract(name, c):
             params = {'frames': frames, 'args': args}
             if carry is not None:
                 params['carry'] = carry
+        elif hooks and (g := hooks.match(at)) is not None:
+            # the XM's window starts `skip` frames into the call (the saved module drifts by one frame per sample)
+            engine, rec = hooks.records[g]
+            skip = at - g
+            params = {**rec, 'skip': skip}
+            slot += 1
         else:
             engine, params = 'poespack', {'slot': slot}
             slot += 1

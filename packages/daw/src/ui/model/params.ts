@@ -68,11 +68,12 @@ export function optValue(name: string, label: string): number { const o = ip(nam
 export const GAP = "—";
 /** The DAW's oscillator kinds by option label (index = kind). */
 const OSC_KINDS = ["Off", "Phase mod", "Saw/pulse", "Wavetable", "Sampler", "Naive saw/tri", "Naive pulse", "Sine", "Coloured noise", "FM",
-  "Aux in A", "Aux in B", "Clocked", "Points", "PAD table", "Pair", "Shaper tone", "Sweep drum"];
+  "Aux in A", "Aux in B", "Clocked", "Points", "PAD table", "Pair", "Shaper tone", "Sweep drum",
+  "Phrase voice", "Additive pad", "Sine chirp", "Partial stack", "Sine mix", "Noise burst"];
 /**
  * Oscillator kind of slot `i`, by its option label (not the engine's stored position, which add-tf3-import expanded):
  * 0 Off … 4 Sampler, 5–11 the naive generators, 12 Clocked, 13 Points, 14 PAD table, 15 Pair (add-elevated-import),
- * 16 Shaper tone, 17 Sweep drum (add-fudge-softsynth).
+ * 16 Shaper tone, 17 Sweep drum (add-fudge-softsynth), 18–23 the record types (add-poespack-softsynth).
  */
 export function oscType(d: Device, i: number): number {
   return Math.max(0, OSC_KINDS.indexOf(optName(d, `osc${i}.type`) ?? ""));
@@ -108,6 +109,28 @@ export function typeDefaults(ty: number, i: number): Record<string, number> {
   if (ty === DRUM) return s([257 / 512, f(0.11) / 4, f(4e-5), 0, 0, 0.5, 1, ((f(1) - f(0.3)) / 1380 * 16 + 1) / 2, 0.5]);
   return {};
 }
+// ---- record types (change add-poespack-softsynth): Quad's generators played from per-sample records (unisynth
+// `osc::record`); the record is a sample-section entry named by the slot's `sample` index, read-only here ----
+/** The record kinds 18–23 (unisynth record kinds 1–6). */
+export const RECORD_KINDS = [18, 19, 20, 21, 22, 23];
+export const isRecord = (ty: number): boolean => ty >= 18 && ty <= 23;
+/**
+ * A record slot's summary from its entry (`d.samples[sample − 1]`, base64): the kind's label, its frames, its steps
+ * (phrase voice) and its comb; or what is missing. Reads the header only (`"ER"`, version, kind, flags, skip, frames).
+ */
+export function recordSummary(d: Device, i: number, bytes: (b64: string) => Uint8Array): string {
+  const ty = oscType(d, i), idx = Math.round(d.values[`osc${i}.sample`] ?? 0), b64 = idx ? d.samples?.[idx - 1] : undefined;
+  if (!isRecord(ty)) return "";
+  if (!b64) return `no record (sample ${idx || "–"} of ${d.samples?.length ?? 0}): the instrument does not load`;
+  const b = bytes(b64), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (b.length < 13 || b[0] !== 0x45 || b[1] !== 0x52) return `sample ${idx} is not a record`;
+  const kind = b[3]!, flags = b[4]!, frames = dv.getUint32(9, true);
+  const label = OSC_KINDS[17 + kind] ?? `kind ${kind}`;
+  if (17 + kind !== ty) return `sample ${idx} is a ${label} record, not ${OSC_KINDS[ty]}: the instrument does not load`;
+  const steps = kind === 1 && b.length > 19 ? ` · ${b[19]} step${b[19] === 1 ? "" : "s"}` : "";
+  return `${label} record ${idx} · ${frames.toLocaleString("en")} frames${steps}${flags & 2 ? " · comb" : ""}${flags & 1 ? " · Pure build" : ""}`;
+}
+
 /** `x` stored to f32 rounding toward zero (the original's FPU mode; unisynth `engine::f32t`). */
 const f32view = new DataView(new ArrayBuffer(4));
 function f32t(x: number): number {

@@ -8,3 +8,5 @@ Pull-only (not auto-injected).
 - `threads` → `synth-core/threads`.
 - Size gating: design D11.
 - `us-osc-shaper-tone`, `us-osc-sweep-drum` (each enables `us-osc-clocked`), in `us-osc`. See change: add-fudge-softsynth.
+
+- add-poespack-softsynth: record engine types (`osc::record`); see the directory row and `docs/synth/unisynth.md` "Record types". See change: add-poespack-softsynth.

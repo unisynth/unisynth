@@ -730,6 +730,45 @@ Catmull-Rom, latency 2 engine frames, the reconstruction low-pass below one engi
 - The carried value a generator inherited from the previous call (the map's `carry`) is never audible, and the tone's
   fourth argument is never read. Against the reference XM every tone is bit-exact and every drum within one step.
 
+### Record types (`us-osc-phrase-voice` … `us-osc-noise-burst`)
+
+Quad's sample generators (Pure and Theta, 1998; change add-poespack-softsynth, `osc/record.rs`) at type positions
+11–21: Phrase voice (11), Additive pad (13), Sine chirp (15), Partial stack (17), Sine mix (19), Noise burst (21).
+Each feature enables the internal `us-osc-record` (and `us-osc-clocked`); the clock, the resampler and the note-on
+bytes are the engine types'.
+
+- **The record** is a sample-section entry the slot names by its raw `o::SAMPLE` index (structural, 1-based): `"ER"`,
+  version 1, kind (= type/2 − 4), flags (Pure's build, comb), skip, frames, the kind's body, then the comb block. The
+  layout is in the module docs and the unified-synth spec ("Record layout"); the converter writes it
+  (`xmgen/poes.rs` `encode`). `Chunk::parse` checks every entry a record slot names as a record of the slot's kind
+  (exact length, finite floats, frames ≤ 65 536, comb bounds) and every other entry as GSM; an entry named by both is
+  an error, and a records-only chunk needs no `us-sample-gsm`.
+- **Frames** come from one deterministic recurrence from the record's entry state: f32 stores truncate toward zero,
+  the rest is f64, and Pure's sums with decimal constants are exact (Dekker products, `mul_chop`/`add_chop`). Theta's
+  tables (sine over 3.1427, saw, square, last entry 0) and Pure's (sine and cosine over π, the full saw) are built
+  once. XM frame f is call frame f + skip; frames outside the call are silent. Output: the 8-bit value / 128.
+  - *Phrase voice:* three table oscillators and LCG noise, a leaky integrator, a gate per step, Theta's six-mode
+    filter or Pure's four modes, a cutoff from base + LFO + rise, 16 steps with slides.
+  - *Additive pad* (Theta): accumulated or closed-form phases, sine or filtered-noise vibrato, a post filter.
+  - *Sine chirp:* a sine whose phase step is `1/v`, `v` rising, the gain falling.
+  - *Partial stack* (Pure): stacks of table partials with a filter each or an LFO, run frame by frame where the
+    original ran them partial by partial (the carried start phases are replayed at load). Instrument 1's stored
+    cycle is a harmonic formula (its own table, built once per slot).
+  - *Sine mix* and *Noise burst* (Pure): five sine reads through a rising low-pass; the seeded noise table through a
+    differentiating filter.
+  - *Comb stage* (Pure): the original's in-place feedback combs as live delay lines `y = f32(x + g·y[−D])`, the `pre`
+    round first; no fold of the tail. The backward byte keeps the lines running (a loop re-entry); any other note-on
+    and a reset clear them. A comb record never runs backward.
+- **The checkpoint ring** (per voice, from the pool): 64 snapshots of the generator state, one per 1024 call frames,
+  written while it plays forward (a watermark; only a reset clears it), two 1024-frame blocks of 8-bit frames, the
+  state at the last forward note-on off the grid (a loop start), and the comb lines (Σ delays floats). A backward
+  pass serves its block and fills the block below in the other buffer, paced over the frames left; a turn finds its
+  block filled by the forward pass, a seek replays from the nearest snapshot. Backward ≡ reversed forward and seek ≡
+  replay hold exactly.
+- Against the executables: all 23 of Theta's samples and all 31 of Pure's generators before their combs bit-exact
+  (`cargo test -p synth-convert --lib poes`). Budget and pool numbers: design D4 of the change (`render --features
+  std,probe` prints the replay bursts).
+
 ### Decimation stage (points and PAD)
 
 Both Tunefish 3 slot types always run Tunefish 3's oversampling and decimation (spec §3.3): the slot renders `k`
@@ -1528,8 +1567,14 @@ mini-cauldron patch data, a generator map (`xmgen`, told apart by `"format": "xm
 
   The old layout cannot hold types 7 and 9, so the instrument is built with the clocked type as a stand-in; after the
   song's migration to v3 the converter sets slot 1's type (`Source::v3_type`). Their volume and pan go on the voice, as
-  for a stored sample (`Source::post_levels`: no post EQ, no chain). Poespack arrives with `add-poespack-softsynth`;
-  until then its maps fail naming the engine, and the parity reports those songs pending.
+  for a stored sample (`Source::post_levels`: no post EQ, no chain).
+- Quad's `phrase-voice`, `additive-pad`, `sine-chirp`, `partial-stack`, `sine-mix` and `noise-burst`
+  (`xmgen/poes.rs`, change add-poespack-softsynth) play on the [record types](#record-types-us-osc-phrase-voice--us-osc-noise-burst):
+  `encode` writes the map's record (errors name the field path), `Engine::record` hands it to the v3 patch, which
+  re-encodes once: the type, the chunk's own entries and text, the record appended and named by slot 1's sample index.
+  A comb record is not seekable (its backward runs play forward) and its later runs of one trigger carry the backward
+  byte, which keeps its delay lines running. Theta −0.03 dB, Pure +0.12 dB, bands within 0.85 dB of the OpenMPT
+  renders (`plain-xm.ts`).
 - **openmpt's mix** (`xm::Mix`): the parity reference mixes a "FastTracker v2.00" XM whose song name holds a NUL or
   whose sample names are not FT2's (NUL-padded, or not the length the reserved byte gives) as "ModPlug Tracker
   1.0–1.16" (`MixLevels::Original`). That is a linear pan law (played as equal-power pan `p²/g²` with volume ×

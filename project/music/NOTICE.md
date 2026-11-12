@@ -97,6 +97,17 @@ band of the OpenMPT render of the original XM, `tools/unisynth-parity/plain-xm.t
 instrument and speed class. **No licence is stated: the music belongs to its authors.** Same rules: published pending
 the authors' permission, removed at their request, adapted version.
 
+It also holds the soundtracks of Quad's two 64K intros: "Theta", music by G-Day (pouet 4665),
+`quad-theta.song.json`, and "Pure", music by Darkxceed (Demozoo 21496; its PURE.NFO names poespack as his softsynth),
+`quad-pure.song.json`, both written by `tools/xm-gen/make-demos.py`. Theta generated 23 of its 27 XM samples and Pure 31
+of its 34; they play here as the unified synth's record oscillators (Phrase voice, Additive pad, Sine chirp, Partial
+stack, Sine mix, Noise burst), each from the generator's own record read from the running intro by `tools/xm-gen`:
+Theta's samples bit for bit, Pure's generators bit for bit before their combs, which play as live delay lines without
+the original's tail fold, instrument 1's stored waveform approximated by eight harmonics. Against the OpenMPT renders of
+the XMs with the executables' samples they are within 0.2 dB loudness and 0.9 dB per octave band
+(`tools/unisynth-parity/plain-xm.ts`). **No licence is stated: the music belongs to its authors.** Same rules: published
+pending the authors' permission, removed at their request, adapted versions.
+
 The DAW's library (published with the DAW as `site/daw/data/library.json`) also lists the 53 distinct presets of
 Enigma Studio 3's Tunefish 3 bank (`binary/tf3programs`), converted to unified-synth devices. No licence is stated
 for them either: they belong to Brain Control and are published on the same terms, pending permission.

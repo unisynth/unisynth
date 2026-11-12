@@ -9,7 +9,8 @@ import { Knob } from "../common/Knob.tsx";
 import { Sampler, type SamplerActions } from "./Sampler.tsx";
 import { chips, markLiveDirty, registerLive } from "./live.ts";
 import { autoOverridden, autoValue, blockClosed, deviceShown, setBlockClosed, setSlotOpen, shownTrack, slotOpenOf } from "../state/device.ts";
-import { GAP, SLOTS } from "../model/params.ts";
+import { GAP, isRecord, recordSummary, SLOTS } from "../model/params.ts";
+import { b64ToBytes } from "../model/bytes.ts";
 
 export interface Param { name: string; default: number; law: string; options: string[]; raw?: boolean; structural?: boolean; index: number }
 export interface Table { kind: number; mode: number; label: string; params: Param[] }
@@ -68,7 +69,9 @@ const OSC_COMMON = ["tracking", "coarse", "fine", "octave", "ratio", "ratio_fine
 // the common fields a kind reads, where it is not all of them: an engine type (add-fudge-softsynth) always tracks the
 // note, and its tracking, PM out and feedback are the converter's start and direction bytes, fixed Hz unused
 const ENGINE_COMMON = ["coarse", "fine", "octave", "ratio", "gain", "mix", "pan"];
-const OSC_COMMON_BY_TYPE: Record<number, string[]> = { 16: ENGINE_COMMON, 17: ENGINE_COMMON };
+// the record types (add-poespack-softsynth) read the same fields; their sound is the record (no shape fields)
+const OSC_COMMON_BY_TYPE: Record<number, string[]> = { 16: ENGINE_COMMON, 17: ENGINE_COMMON, 18: ENGINE_COMMON, 19: ENGINE_COMMON,
+  20: ENGINE_COMMON, 21: ENGINE_COMMON, 22: ENGINE_COMMON, 23: ENGINE_COMMON };
 const OSC_SHAPES: Record<number, (string | null)[]> = { 1: ["waveform"], 2: ["waveform", "pulse width"], 3: ["bandwidth", "harmonics", "damp", "scale", "mod", "drive", "layers", "layer detune", "layer spread"],
   4: ["start", null, null, "loop start", "loop length"],
   // the naive generators (5–11): the colour; type, combine and law are their own parameters
@@ -248,7 +251,8 @@ function Instrument(p: { t: Track; d: Device }): JSX.Element {
       return [A.ip(`osc${i}.type`), ...(OSC_COMMON_BY_TYPE[ty()] ?? OSC_COMMON).map((f) => A.ip(`osc${i}.${f}`)), ...ks.map((k) => A.ip(`osc${i}.s${k}`)), ...own.map((nm) => A.ip(nm))];
     }));
     // the screen: a waveform drawing, or the sampler block (6.3)
-    const pre = () => { const k = ty(); return k === 4 ? <Sampler t={t} d={d} i={i} a={A} /> as HTMLElement : k ? A.screen(t, d, "osc", i) : null; };
+    // a record slot (add-poespack-softsynth): its record summarised read-only, no drawing
+    const pre = () => { const k = ty(); return k === 4 ? <Sampler t={t} d={d} i={i} a={A} /> as HTMLElement : isRecord(k) ? <p class="recsum" role="note">{recordSummary(d, i, b64ToBytes)}</p> as HTMLElement : k ? A.screen(t, d, "osc", i) : null; };
     const post = () => ty() === 13 ? <PointsGrid t={t} d={d} i={i} n={() => +shape()} /> : null;
     return <Show when={ty() + 1} keyed>{(_k) => <PGroup t={t} d={d} title={`Osc ${i}`} ps={ps} o={{ cols: 6, get labels() { return labels(); }, pre, post, slot: { g: "osc", i } }} />}</Show>;
   };

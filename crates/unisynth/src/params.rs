@@ -160,7 +160,20 @@ pub mod osc_type {
     /// `256·hz` engine frames per second (`shape::TONE_*`, `shape::DRUM_*`, `osc::engine`).
     pub const SHAPER_TONE: usize = 7;
     pub const SWEEP_DRUM: usize = 9;
+    /// Record engine types (change add-poespack-softsynth): Quad's generators played from per-sample records in the
+    /// chunk's sample section, named by the slot's raw sample index (`osc::record`).
+    pub const PHRASE_VOICE: usize = 11;
+    pub const ADDITIVE_PAD: usize = 13;
+    pub const SINE_CHIRP: usize = 15;
+    pub const PARTIAL_STACK: usize = 17;
+    pub const SINE_MIX: usize = 19;
+    pub const NOISE_BURST: usize = 21;
     pub const COUNT: usize = 25;
+    /// The record kind (1–6) a record engine type plays.
+    #[inline]
+    pub const fn record_kind(t: usize) -> Option<u8> {
+        if t >= PHRASE_VOICE && t <= NOISE_BURST && t % 2 == 1 { Some(((t - 9) / 2) as u8) } else { None }
+    }
     #[inline]
     pub fn decode(p: f32) -> usize {
         crate::law::choice(p, COUNT)
@@ -171,7 +184,7 @@ pub mod osc_type {
     /// Whether position `t` holds no type (a free position of the expanded choice).
     #[inline]
     pub const fn is_gap(t: usize) -> bool {
-        t >= COUNT || (t % 2 == 1 && t != POINTS && t != PAD && t != PAIR && t != SHAPER_TONE && t != SWEEP_DRUM)
+        t >= COUNT || (t % 2 == 1 && t != POINTS && t != PAD && t != PAIR && t != SHAPER_TONE && t != SWEEP_DRUM && record_kind(t).is_none())
     }
     /// Whether type `t` is a naive generator.
     #[inline]

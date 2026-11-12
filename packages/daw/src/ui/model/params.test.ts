@@ -85,8 +85,8 @@ test("osc type labels: the engine's expanded choice, new kinds by label, gaps ne
   const o = P.ip("osc1.type").options!;
   expect(o.length).toBe(25);
   expect([o[0], o[1], o[3], o[5], o[8], o[24]]).toEqual(["Off", "Points", "PAD table", "Pair", "Sampler", "Clocked"]);
-  // 7 since add-fudge-softsynth took positions 7 and 9
-  expect(o.filter((x) => x === P.GAP).length).toBe(7);
+  // 1 since add-poespack-softsynth took positions 11–21
+  expect(o.filter((x) => x === P.GAP).length).toBe(1);
   for (const [label, kind] of [["Sampler", 4], ["Points", 13], ["PAD table", 14], ["Clocked", 12], ["Pair", 15]] as const)
     expect(P.oscType(inst({ "osc1.type": P.optValue("osc1.type", label) }), 1)).toBe(kind);
 });
@@ -147,7 +147,6 @@ test("an effect's mode reads through its stored position (the expanded distortio
 test("engine types: kinds by label, value text in their units, Fudge's defaults", () => {
   const o = P.ip("osc1.type").options!;
   expect([o[7], o[9]]).toEqual(["Shaper tone", "Sweep drum"]);
-  expect(o.filter((x) => x === P.GAP).length).toBe(7);
   for (const [label, kind] of [["Shaper tone", P.TONE], ["Sweep drum", P.DRUM]] as const) {
     expect(P.oscType(inst({ "osc1.type": P.optValue("osc1.type", label) }), 1)).toBe(kind);
     expect(P.oscKindOf(P.optValue("osc1.type", label))).toBe(kind);
@@ -176,4 +175,31 @@ test("the engine drawing follows unisynth osc::engine (frames of Fudge's instrum
   // a period of 0 draws silence, as the engine's NaN → 0 conversion plays it
   expect(P.engineFrames(P.TONE, [0, 0, 1 / 64, 110 / 256, 0, 0, 1, 1 / 16, 0], 64).every((x) => x === 0)).toBe(true);
   near(P.engineFrames(P.DRUM, sh(P.typeDefaults(P.DRUM, 1)), 1380), [0, 1, 10, 50, 100, 200, 500, 1000, 1379], [0, 17958, 32126, -30235, -29807, 27246, 19821, 8816, 2353]);
+});
+
+// ---- record types (change add-poespack-softsynth) ----
+test("record types: kinds 18–23 by label, no defaults on a type change, the record summarised from its entry", () => {
+  const o = P.ip("osc1.type").options!;
+  expect([o[11], o[13], o[15], o[17], o[19], o[21]]).toEqual(["Phrase voice", "Additive pad", "Sine chirp", "Partial stack", "Sine mix", "Noise burst"]);
+  ["Phrase voice", "Additive pad", "Sine chirp", "Partial stack", "Sine mix", "Noise burst"].forEach((label, k) => {
+    expect(P.oscKindOf(P.optValue("osc1.type", label))).toBe(18 + k);
+    expect(P.isRecord(18 + k)).toBe(true);
+    expect(P.typeDefaults(18 + k, 1)).toEqual({});
+  });
+  expect(P.isRecord(17)).toBe(false);
+  // a 16-step phrase record of 28 800 frames with a comb (Pure's build): the header and the step count
+  const rec = new Uint8Array(40);
+  rec.set([0x45, 0x52, 1, 1, 3]);
+  new DataView(rec.buffer).setInt32(5, -97, true);
+  new DataView(rec.buffer).setUint32(9, 28800, true);
+  rec[19] = 16;
+  const d = inst({ "osc1.type": P.optValue("osc1.type", "Phrase voice"), "osc1.sample": 1 });
+  d.samples = [bytesToB64(rec)];
+  expect(P.recordSummary(d, 1, b64ToBytes)).toBe("Phrase voice record 1 · 28,800 frames · 16 steps · comb · Pure build");
+  const pad = inst({ "osc1.type": P.optValue("osc1.type", "Additive pad"), "osc1.sample": 1 });
+  pad.samples = d.samples;
+  expect(P.recordSummary(pad, 1, b64ToBytes)).toBe("sample 1 is a Phrase voice record, not Additive pad: the instrument does not load");
+  d.values["osc1.sample"] = 2;
+  expect(P.recordSummary(d, 1, b64ToBytes)).toContain("no record");
+  expect(P.recordSummary(inst({}), 1, b64ToBytes)).toBe("");
 });

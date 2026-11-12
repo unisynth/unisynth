@@ -44,6 +44,17 @@ pub fn sample_index(v: f32) -> u32 {
     if v >= 1.0 { v as u32 } else { 0 }
 }
 
+/// Slot `i` plays a GSM sample.
+fn is_gsm_sampler(values: &[f32; COUNT], i: usize) -> bool {
+    osc_type::decode(values[osc(i, o::TYPE)]) == osc_type::SAMPLER
+        && crate::law::choice(values[osc(i, o::SHAPE + shape::SMP_SOURCE)], pm::smp_source::COUNT) == pm::smp_source::GSM
+}
+
+/// The record kind slot `i` plays, if it is a record engine type.
+fn record_of(values: &[f32; COUNT], i: usize) -> Option<u8> {
+    osc_type::record_kind(osc_type::decode(values[osc(i, o::TYPE)]))
+}
+
 #[derive(Clone, Copy)]
 struct Rd<'a> {
     b: &'a [u8],
@@ -164,8 +175,7 @@ impl<'a> Chunk<'a> {
         let start = r.p;
         for _ in 0..sample_count {
             let size = r.u32()? as usize;
-            let body = r.bytes(size)?;
-            Self::check_entry(body)?;
+            r.bytes(size)?;
         }
         if version == VERSION_TEXT {
             let s = r.bytes(2)?;
@@ -184,13 +194,57 @@ impl<'a> Chunk<'a> {
         let ch = Chunk { pairs, samples: &b[start..], sample_count };
         let values = ch.values();
         for i in 0..pm::OSC_SLOTS {
-            let is_sampler = osc_type::decode(values[osc(i, o::TYPE)]) == osc_type::SAMPLER;
-            let gsm = crate::law::choice(values[osc(i, o::SHAPE + shape::SMP_SOURCE)], pm::smp_source::COUNT) == pm::smp_source::GSM;
-            if is_sampler && gsm && sample_index(values[pm::smp_index(i)]) as usize > sample_count {
+            let idx = sample_index(values[pm::smp_index(i)]) as usize;
+            if (is_gsm_sampler(&values, i) && idx > sample_count) || (record_of(&values, i).is_some() && !(1..=sample_count).contains(&idx)) {
                 return Err(LoadError::BadChunk);
             }
         }
+        // an entry a record slot names is a record (design D3 of add-poespack-softsynth); every other entry is GSM
+        for k in 0..sample_count {
+            let body = ch.sample_bytes(k).ok_or(LoadError::BadChunk)?;
+            let names = |i: usize| sample_index(values[pm::smp_index(i)]) as usize == k + 1;
+            let sampler = (0..pm::OSC_SLOTS).any(|i| is_gsm_sampler(&values, i) && names(i));
+            let mut record = false;
+            for i in (0..pm::OSC_SLOTS).filter(|&i| names(i)) {
+                if let Some(kind) = record_of(&values, i) {
+                    if sampler {
+                        return Err(LoadError::BadChunk);
+                    }
+                    record = true;
+                    Self::check_record(body, kind)?;
+                }
+            }
+            if !record {
+                Self::check_entry(body)?;
+            }
+        }
         Ok(ch)
+    }
+
+    #[cfg(feature = "us-osc-record")]
+    fn check_record(body: &[u8], kind: u8) -> Result<(), LoadError> {
+        if !crate::module::compiled(crate::module::record_module(kind)) {
+            return Err(LoadError::UnsupportedModule(crate::module::record_module(kind)));
+        }
+        crate::osc::record::Rec::parse(body, kind).map(|_| ())
+    }
+
+    #[cfg(not(feature = "us-osc-record"))]
+    fn check_record(_: &[u8], kind: u8) -> Result<(), LoadError> {
+        Err(LoadError::UnsupportedModule(crate::module::record_module(kind)))
+    }
+
+    /// Whether the chunk's entry `k` (0-based) is a record: a record engine slot names it.
+    pub fn is_record_entry(&self, k: usize) -> bool {
+        let v = self.values();
+        (0..pm::OSC_SLOTS).any(|i| record_of(&v, i).is_some() && sample_index(v[pm::smp_index(i)]) as usize == k + 1)
+    }
+
+    /// The record of record engine slot `i`, if the slot is one (its raw sample index names it).
+    pub fn record_of(&self, i: usize) -> Option<(u8, &'a [u8])> {
+        let v = self.values();
+        let kind = record_of(&v, i)?;
+        Some((kind, self.sample_bytes((sample_index(v[pm::smp_index(i)]) as usize).checked_sub(1)?)?))
     }
 
     #[cfg(feature = "us-sample-gsm")]

@@ -41,6 +41,24 @@ fn main() {
     let secs = t0.elapsed().as_secs_f64();
     let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
     eprintln!("{}: {:.1} s, peak {peak}, pool {need} B, rendered in {secs:.4} s", args[1], frames as f64 / 44100.0);
+    // the record engines' replay bursts (change add-poespack-softsynth, design D4 budget)
+    #[cfg(all(feature = "probe", feature = "us-osc-record"))]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        use unisynth::osc::record::stats as s;
+        for k in 1..7 {
+            let starts = s::STARTS[k].load(Relaxed);
+            if starts > 0 {
+                eprintln!(
+                    "record kind {k}: {starts} note-ons, {} replayed ({} steps), most steps: note-on {}, frame {}",
+                    s::BURSTS[k].load(Relaxed),
+                    s::BURST_STEPS[k].load(Relaxed),
+                    s::START_MAX[k].load(Relaxed),
+                    s::FRAME_MAX[k].load(Relaxed)
+                );
+            }
+        }
+    }
     if let Some(out) = args.get(2) {
         let data = (pcm.len() * 2) as u32;
         let mut w = Vec::with_capacity(44 + data as usize);

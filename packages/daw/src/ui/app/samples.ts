@@ -1,7 +1,7 @@
 // Sampler sources (change daw-solid-ts 9.1, step 7): what a sampler slot plays, decoded GSM samples, library GSM
 // entries, sample preview. Reads only; the commands that change samples are in ./device.ts.
 import type { Device } from "../../model.ts";
-import { choice, ip, oscType, slotUsed, vget } from "../model/params.ts";
+import { choice, ip, isRecord, oscType, slotUsed, vget } from "../model/params.ts";
 import { b64ToBytes, gmInstrument } from "../model/bytes.ts";
 import * as lib from "../state/library.ts";
 import { api, E, songText } from "./session.ts";
@@ -48,5 +48,7 @@ export async function playSample(b64: string): Promise<void> {
 }
 /** The slot a new GSM sample goes to: a GSM sampler, else any sampler, else a free slot, else 1. */
 export const gsmSlot = (d: Device): number => [1, 2, 3].find(i => oscType(d, i) === 4 && choice(vget(d, ip(`osc${i}.s7`)), 3) === 0) || [1, 2, 3].find(i => oscType(d, i) === 4) || [1, 2, 3].find(i => !slotUsed(d, "osc", i)) || 1;
+/** Sample numbers the record slots name (add-poespack-softsynth): records, never GSM, always kept. */
+export function recordsUsed(d: Device): Set<number> { return new Set([1, 2, 3].filter(i => isRecord(oscType(d, i))).map(i => Math.round(vget(d, ip(`osc${i}.sample`))))); }
 /** Sample numbers the GSM sampler slots play. */
 export function gsmUsed(d: Device): Set<number> { return new Set([1, 2, 3].filter(i => oscType(d, i) === 4 && choice(vget(d, ip(`osc${i}.s7`)), 3) === 0).map(i => Math.round(vget(d, ip(`osc${i}.sample`))))); }

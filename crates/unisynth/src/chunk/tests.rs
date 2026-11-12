@@ -116,8 +116,9 @@ fn round_trip_is_bit_exact_and_canonical() {
         }
         for i in 0..3 {
             v[pm::smp_index(i)] = (lcg(&mut s) * 3.0).floor();
-            if v[pm::smp_index(i)] != 0.0 {
-                v[osc(i, o::TYPE)] = 0.0; // not a sampler: the index is not checked against the section
+            let record = pm::osc_type::record_kind(pm::osc_type::decode(v[osc(i, o::TYPE)])).is_some();
+            if v[pm::smp_index(i)] != 0.0 || record {
+                v[osc(i, o::TYPE)] = 0.0; // not a sampler or a record slot: the index is not checked against the section
             }
         }
         let c = encode(&v, &[]);

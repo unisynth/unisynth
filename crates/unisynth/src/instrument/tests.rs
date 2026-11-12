@@ -1080,6 +1080,20 @@ mod elevated;
 #[cfg(all(feature = "us-osc-shaper-tone", feature = "us-osc-sweep-drum", feature = "us-env-seconds"))]
 mod engine;
 
+#[cfg(all(feature = "us-osc-phrase-voice", feature = "us-osc-sine-chirp", feature = "us-env-seconds"))]
+mod record;
+
+/// A record slot in a build without its module does not load (change add-poespack-softsynth).
+#[cfg(all(not(feature = "us-osc-phrase-voice"), feature = "us-env-seconds"))]
+#[test]
+fn a_record_slot_needs_its_module() {
+    let mut v = crate::params::DEFAULTS;
+    v[crate::params::osc(0, crate::params::o::TYPE)] = crate::params::osc_type::encode(crate::params::osc_type::PHRASE_VOICE);
+    v[crate::params::smp_index(0)] = 1.0;
+    let c = crate::chunk::encode(&v, &[b"ER"]);
+    assert_eq!(UInstrument::need(&c).err(), Some(LoadError::UnsupportedModule(crate::module::OSC_PHRASE_VOICE)));
+}
+
 /// A pair slot in a build without its module does not load.
 #[cfg(all(not(feature = "us-osc-pair"), feature = "us-env-seconds"))]
 #[test]

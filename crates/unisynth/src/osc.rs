@@ -23,8 +23,10 @@ impl Wt {
 use synth_core::mix::LoadError;
 
 /// Engine oscillator types (change add-fudge-softsynth): Fudge's generators as slots.
-#[cfg(any(feature = "us-osc-shaper-tone", feature = "us-osc-sweep-drum"))]
+#[cfg(any(feature = "us-osc-shaper-tone", feature = "us-osc-sweep-drum", feature = "us-osc-record"))]
 pub mod engine;
+#[cfg(feature = "us-osc-record")]
+pub mod record;
 #[cfg(any(feature = "us-osc-shaper-tone", feature = "us-osc-sweep-drum"))]
 pub use engine::{EngineSlot, EngineT};
 /// Stand in for the engine state and settings when no engine type is built (zero-size).
@@ -39,6 +41,26 @@ impl EngineSlot {
     pub const fn new() -> Self {
         EngineSlot
     }
+}
+
+#[cfg(feature = "us-osc-record")]
+pub use record::RecRun;
+/// Stand in for a record slot's state when no record type is built (zero-size).
+#[cfg(not(feature = "us-osc-record"))]
+pub type RecRun<'a> = core::marker::PhantomData<&'a ()>;
+
+/// A record slot's frame (change add-poespack-softsynth): its run's frames at `256·hz` engine frames per second
+/// through the clocked resampler, as an engine type's (no send).
+#[cfg(feature = "us-osc-record")]
+pub(crate) fn record_sample(slot: &mut Slot, run: &mut RecRun, r: &mut SlotRamps) -> (f32, f32, f32) {
+    let (inc, gain, mix) = (r.inc.next(), r.gain.next(), r.mix.next());
+    let _ = (r.pm_out.next(), r.feedback.next(), r.wf.next(), r.pw.next(), r.det.next(), r.spread.next(), r.drive.next());
+    let y = resampled(slot, engine::FRAMES_PER_CYCLE * inc as f64, |_| run.next()) * gain;
+    (y * mix, y * mix, 0.0)
+}
+#[cfg(not(feature = "us-osc-record"))]
+pub(crate) fn record_sample(_: &mut Slot, _: &mut RecRun, _: &mut SlotRamps) -> (f32, f32, f32) {
+    (0.0, 0.0, 0.0)
 }
 
 /// What a slot is, fixed at load (`o::TYPE` is a structural parameter).
@@ -71,6 +93,10 @@ pub enum Kind {
     /// Fudge's sweep drum (change add-fudge-softsynth): [`engine::DrumT`].
     #[cfg(feature = "us-osc-sweep-drum")]
     SweepDrum,
+    /// A record engine type of kind 1–6 (change add-poespack-softsynth): [`record`], its state in the voice's
+    /// [`record::RecRun`].
+    #[cfg(feature = "us-osc-record")]
+    Record(u8),
 }
 
 impl Kind {
@@ -80,6 +106,16 @@ impl Kind {
         match ty {
             t if osc_type::is_gap(t) => Err(LoadError::BadChunk),
             osc_type::OFF => Ok(Kind::Off),
+            t if osc_type::record_kind(t).is_some() => {
+                let k = osc_type::record_kind(t).unwrap();
+                if !module::compiled(module::record_module(k)) {
+                    return missing(module::record_module(k));
+                }
+                #[cfg(feature = "us-osc-record")]
+                return Ok(Kind::Record(k));
+                #[cfg(not(feature = "us-osc-record"))]
+                unreachable!()
+            }
             osc_type::PM if cfg!(feature = "us-osc-pm") => Ok(Kind::Pm),
             osc_type::PM => missing(module::OSC_PM),
             osc_type::SAMPLER if cfg!(feature = "us-osc-sample") => Ok(Kind::Sampler),
@@ -170,7 +206,17 @@ impl Kind {
     /// instant, its envelopes follow the playback rate, and its restart is declicked (`voice`).
     #[inline]
     pub fn is_clocked_like(self) -> bool {
-        (cfg!(feature = "us-osc-clocked") && self == Kind::Clocked) || self.is_engine()
+        (cfg!(feature = "us-osc-clocked") && self == Kind::Clocked) || self.is_engine() || self.record().is_some()
+    }
+
+    /// The record kind of a record engine type (change add-poespack-softsynth).
+    #[inline]
+    pub fn record(self) -> Option<u8> {
+        match self {
+            #[cfg(feature = "us-osc-record")]
+            Kind::Record(k) => Some(k),
+            _ => None,
+        }
     }
 }
 
@@ -1139,8 +1185,11 @@ mod tests {
     fn gaps_are_bad_chunks_and_new_types_name_their_module() {
         use crate::params::osc_type;
         use synth_core::mix::LoadError;
-        assert!(matches!(Kind::from_type(11), Err(LoadError::BadChunk)));
         assert!(matches!(Kind::from_type(23), Err(LoadError::BadChunk)));
+        #[cfg(feature = "us-osc-phrase-voice")]
+        assert!(matches!(Kind::from_type(osc_type::PHRASE_VOICE), Ok(Kind::Record(1))));
+        #[cfg(not(feature = "us-osc-phrase-voice"))]
+        assert!(matches!(Kind::from_type(osc_type::PHRASE_VOICE), Err(LoadError::UnsupportedModule(crate::module::OSC_PHRASE_VOICE))));
         #[cfg(feature = "us-osc-pair")]
         assert!(matches!(Kind::from_type(osc_type::PAIR), Ok(Kind::Pair)));
         #[cfg(not(feature = "us-osc-pair"))]
@@ -1328,7 +1377,21 @@ mod tests {
                 Err(e) => assert!(!on && e == LoadError::UnsupportedModule(id)),
             }
         }
-        for ty in [11, 13, 23] {
+        // the record types (change add-poespack-softsynth) at positions 11–21
+        for (ty, on, id) in [
+            (osc_type::PHRASE_VOICE, cfg!(feature = "us-osc-phrase-voice"), module::OSC_PHRASE_VOICE),
+            (osc_type::ADDITIVE_PAD, cfg!(feature = "us-osc-additive-pad"), module::OSC_ADDITIVE_PAD),
+            (osc_type::SINE_CHIRP, cfg!(feature = "us-osc-sine-chirp"), module::OSC_SINE_CHIRP),
+            (osc_type::PARTIAL_STACK, cfg!(feature = "us-osc-partial-stack"), module::OSC_PARTIAL_STACK),
+            (osc_type::SINE_MIX, cfg!(feature = "us-osc-sine-mix"), module::OSC_SINE_MIX),
+            (osc_type::NOISE_BURST, cfg!(feature = "us-osc-noise-burst"), module::OSC_NOISE_BURST),
+        ] {
+            match later(ty) {
+                Ok(k) => assert!(on && k[1].record() == osc_type::record_kind(ty) && k[1].is_clocked_like() && !k[1].is_engine()),
+                Err(e) => assert!(!on && e == LoadError::UnsupportedModule(id)),
+            }
+        }
+        for ty in [23] {
             assert_eq!(later(ty).err(), Some(LoadError::BadChunk), "position {ty} stays free");
         }
         for (ty, want, on, id) in [(osc_type::PM, Kind::Pm, cfg!(feature = "us-osc-pm"), module::OSC_PM)] {

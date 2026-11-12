@@ -61,6 +61,10 @@ pub fn instrument_why(chunk: &[u8], reach: Reach) -> Result<Why, LoadError> {
             osc_type::PAIR => add(&mut out, m::OSC_PAIR, kind("a pair oscillator")),
             osc_type::SHAPER_TONE => add(&mut out, m::OSC_SHAPER_TONE, kind("a shaper tone oscillator")),
             osc_type::SWEEP_DRUM => add(&mut out, m::OSC_SWEEP_DRUM, kind("a sweep drum oscillator")),
+            t if osc_type::record_kind(t).is_some() => {
+                let id = m::record_module(osc_type::record_kind(t).unwrap());
+                add(&mut out, id, kind(&format!("a {}", m::name(id))))
+            }
             t if osc_type::is_gap(t) => return Err(LoadError::BadChunk), // as `Kind::from_type`
             osc_type::WAVETABLE => add(&mut out, m::OSC_WAVETABLE, kind("wavetable")),
             osc_type::SAMPLER => {
@@ -81,8 +85,9 @@ pub fn instrument_why(chunk: &[u8], reach: Reach) -> Result<Why, LoadError> {
         }
     }
     // a GSM index must name an entry of the chunk's sample section, so the section is the only sign of a GSM source
-    if c.sample_count() > 0 {
-        add(&mut out, m::SAMPLE_GSM, format!("the chunk holds {} GSM sample(s)", c.sample_count()));
+    let gsm = (0..c.sample_count()).filter(|&k| !c.is_record_entry(k)).count();
+    if gsm > 0 {
+        add(&mut out, m::SAMPLE_GSM, format!("the chunk holds {gsm} GSM sample(s)"));
     }
     for i in 0..pm::FILT_SLOTS {
         let t = pm::filt(i, pm::f::TYPE);

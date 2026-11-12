@@ -118,6 +118,18 @@ modules! {
     // change add-fudge-softsynth
     OSC_SHAPER_TONE = 75, "us-osc-shaper-tone", "shaper tone oscillator";
     OSC_SWEEP_DRUM = 76, "us-osc-sweep-drum", "sweep drum oscillator";
+    // change add-poespack-softsynth
+    OSC_PHRASE_VOICE = 77, "us-osc-phrase-voice", "phrase voice oscillator";
+    OSC_ADDITIVE_PAD = 78, "us-osc-additive-pad", "additive pad oscillator";
+    OSC_SINE_CHIRP = 79, "us-osc-sine-chirp", "sine chirp oscillator";
+    OSC_PARTIAL_STACK = 80, "us-osc-partial-stack", "partial stack oscillator";
+    OSC_SINE_MIX = 81, "us-osc-sine-mix", "sine mix oscillator";
+    OSC_NOISE_BURST = 82, "us-osc-noise-burst", "noise burst oscillator";
+}
+
+/// The module of record kind `k` (1–6, `params::osc_type::record_kind`).
+pub const fn record_module(k: u8) -> u8 {
+    OSC_PHRASE_VOICE + k - 1
 }
 
 /// The module of quirk index `q` (a `params::quirk` index).

@@ -181,6 +181,65 @@ fn capacity(values: &[f32; COUNT]) -> usize {
     law::count(values[v::CAPACITY], 1, MAX_VOICES as u32) as usize
 }
 
+/// The record slots' runs, one iterator per slot over the voices' runs.
+type Runs<'a> = [core::iter::Flatten<core::option::IntoIter<core::slice::IterMut<'a, crate::osc::RecRun<'a>>>>; pm::OSC_SLOTS];
+
+/// Pool bytes of the record slots (change add-poespack-softsynth, design D4/D9): per slot its own table, and per voice
+/// its run, snapshots, blocks and comb lines (overflow-checked).
+#[cfg(feature = "us-osc-record")]
+fn records_need(chunk: &Chunk, n: usize) -> Result<usize, LoadError> {
+    use crate::osc::record::{run_need, Gen, Rec, RecRun, AUX_LEN};
+    let mut total = 0usize;
+    for i in 0..pm::OSC_SLOTS {
+        let Some((kind, body)) = chunk.record_of(i) else { continue };
+        let r = Rec::parse(body, kind)?;
+        let (snaps, buf, lines) = run_need(&r);
+        let per = [Pool::need::<RecRun>(1), Pool::need::<Gen>(snaps), Pool::need::<i8>(buf), Pool::need::<f32>(lines)]
+            .iter()
+            .try_fold(0usize, |a, &b| a.checked_add(b))
+            .ok_or(LoadError::OutOfMemory)?;
+        total = per
+            .checked_mul(n)
+            .and_then(|v| v.checked_add(if r.has_aux() { Pool::need::<f32>(AUX_LEN) } else { 0 }))
+            .and_then(|v| v.checked_add(total))
+            .ok_or(LoadError::OutOfMemory)?;
+    }
+    Ok(total)
+}
+#[cfg(not(feature = "us-osc-record"))]
+fn records_need(_: &Chunk, _: usize) -> Result<usize, LoadError> {
+    Ok(0)
+}
+
+#[cfg(feature = "us-osc-record")]
+fn records_new<'a>(chunk: &Chunk<'a>, n: usize, pool: &mut Pool<'a>) -> Result<Runs<'a>, LoadError> {
+    use crate::osc::record::{run_need, Gen, Rec, RecRun, AUX_LEN};
+    let mut out: [Option<&'a mut [RecRun<'a>]>; pm::OSC_SLOTS] = [None, None, None];
+    for (i, o) in out.iter_mut().enumerate() {
+        let Some((kind, body)) = chunk.record_of(i) else { continue };
+        let r = Rec::parse(body, kind)?;
+        let aux: &'a [f32] = if r.has_aux() {
+            let t = pool.slice_with(AUX_LEN, |_| 0.0f32)?;
+            r.aux(t);
+            t
+        } else {
+            &[]
+        };
+        let (s, b, l) = run_need(&r);
+        let mut snaps = pool.slice_with(n * s, |_| Gen::default())?.chunks_exact_mut(s.max(1));
+        let mut bufs = pool.slice_with(n * b, |_| 0i8)?.chunks_mut(b.max(1));
+        let mut lines = pool.slice_with(n * l, |_| 0.0f32)?.chunks_mut(l.max(1));
+        *o = Some(pool.slice_with(n, |_| {
+            RecRun::new(r, aux, snaps.next().unwrap(), bufs.next().unwrap_or(&mut []), lines.next().unwrap_or(&mut []))
+        })?);
+    }
+    Ok(out.map(|o| o.map(|s| s.iter_mut()).into_iter().flatten()))
+}
+#[cfg(not(feature = "us-osc-record"))]
+fn records_new<'a>(_: &Chunk<'a>, _: usize, _: &mut Pool<'a>) -> Result<Runs<'a>, LoadError> {
+    Ok(core::array::from_fn(|_| None.into_iter().flatten()))
+}
+
 pub struct UInstrument<'a> {
     p: [f32; COUNT],
     rate: f32,
@@ -225,7 +284,8 @@ impl<'a> UInstrument<'a> {
             + if cycles > 0 { Pool::need::<Pts>(cycles) } else { 0 }
             + pads * Pool::need::<f32>(crate::pad::LEN)
             + smp::pool_need(&values, &chunk)?
-            + chan)
+            + chan
+            + records_need(&chunk, n)?)
     }
 
     /// Builds the instrument from its chunk. One draw of the song random source seeds the instrument's own stream.
@@ -249,10 +309,13 @@ impl<'a> UInstrument<'a> {
                 pads[i] = Some(t);
             }
         }
+        let mut recs = records_new(&Chunk::parse(chunk)?, n, pool)?;
         let voices = VoicePool::new(pool, n, |_| {
             let wt = core::array::from_fn(|i| if wants_table(kinds[i]) { tables.next() } else { None });
             let pts = core::array::from_fn(|i| if wants_cycle(kinds[i]) { cycles.next() } else { None });
-            Voice::new(kinds, &mut own, wt, pts, pads, samples, insts)
+            let mut v = Voice::new(kinds, &mut own, wt, pts, pads, samples, insts);
+            v.set_records(core::array::from_fn(|i| recs[i].next()));
+            v
         })?;
         let chan = if crate::chan::on(&values) { Some(crate::chan::Chan::new(pool)?) } else { None };
         #[cfg(feature = "us-speech")]

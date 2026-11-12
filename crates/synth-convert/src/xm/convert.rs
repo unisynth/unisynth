@@ -48,6 +48,11 @@ pub trait Source {
     fn v3_type(&self, _key: usize) -> Option<usize> {
         None
     }
+    /// The record the key's v3 type plays (change add-poespack-softsynth, design D6): appended to the chunk's sample
+    /// section after the migration, slot 1's raw sample index naming it.
+    fn record(&self, _key: usize) -> Option<Vec<u8>> {
+        None
+    }
     /// The XM volume and pan go after the key's effect chain, on a post EQ (the cauldron's echo, comb and doubler hear
     /// the sample before them); `false`: on the voice, as for a stored sample (one lane each, no post device; change
     /// add-fudge-softsynth: a generated sample has no chain).
@@ -291,7 +296,7 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
         found.into_inner().unwrap()
     };
     // instrument devices whose slot 1 takes a v3-only type after the migration (design D5 of add-fudge-softsynth)
-    let mut v3_types: Vec<(usize, usize)> = vec![];
+    let mut v3_types: Vec<(usize, usize, Option<Vec<u8>>)> = vec![];
     for (((mut devs, mut autos, lane, volume, _), idle), plan) in built.into_iter().zip(idle).zip(&plans) {
         for &i in idle.iter().rev() {
             compact::remove_device(&mut devs, &mut autos, i);
@@ -299,7 +304,7 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
         idle_clips += idle.len();
         let base = song.devices.len();
         if let Some(t) = src.v3_type(plan.record) {
-            v3_types.push((base, t));
+            v3_types.push((base, t, src.record(plan.record)));
         }
         song.devices.extend(devs);
         let devices = (base..song.devices.len()).collect();
@@ -351,11 +356,19 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
     if !v3_types.is_empty() {
         // the stand-in's fields and byte lanes migrate verbatim: only the type is left to set
         song.to_v3().map_err(|e| e.to_string())?;
-        for (d, t) in v3_types {
+        for (d, t, rec) in v3_types {
             let c = &mut song.devices[d].chunk;
-            let mut v = unisynth::chunk::Chunk::parse(c).map_err(|e| format!("engine instrument: {e:?}"))?.values();
+            let ch = unisynth::chunk::Chunk::parse(c).map_err(|e| format!("engine instrument: {e:?}"))?;
+            let mut v = ch.values();
+            // one re-encode: the type, the chunk's own entries and text kept, the record appended and named
+            let mut entries: Vec<&[u8]> = (0..ch.sample_count()).map(|k| ch.sample_bytes(k).expect("parsed")).collect();
             v[unisynth::params::osc(0, unisynth::params::o::TYPE)] = unisynth::params::osc_type::encode(t);
-            *c = unisynth::chunk::encode(&v, &[]);
+            if let Some(r) = &rec {
+                entries.push(r);
+                v[unisynth::params::smp_index(0)] = entries.len() as f32;
+            }
+            let text = ch.text().to_vec();
+            *c = unisynth::chunk::encode_text(&v, &entries, &text);
         }
     }
     let name = |key: Option<usize>, i: usize, class: i32| {

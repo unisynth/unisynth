@@ -58,7 +58,7 @@ fn pitch(p: &mut crate::patch::Patch, clock: f64) {
 /// An engine instrument: slot 1 the stand-in clocked type (the old layout has no engine types: `v3_type` sets it after
 /// the migration, design D5) with the engine's shape values, played like a stored sample (one voice, full level from
 /// the note-on, a 1 ms release, the centred slot's √½ made up by the master).
-fn instrument(shapes: &[(usize, f32)], clock: f64) -> [f32; unisynth::params::old::COUNT] {
+pub(super) fn instrument(shapes: &[(usize, f32)], clock: f64) -> [f32; unisynth::params::old::COUNT] {
     use unisynth::params::old::{o, osc_type, v};
     let mut p = crate::patch::Patch::new();
     p.osc(0, o::TYPE, osc_type::encode(osc_type::CLOCKED));

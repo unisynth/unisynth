@@ -13,7 +13,7 @@ import { setDeviceValue } from "../state/song.ts";
 import * as lib from "../state/library.ts";
 import { persist as store } from "../state/persist.ts";
 import { overrides } from "../state/view.ts";
-import { choice, devName, effectChoices, fmtVal, ip, loadTime, modeValue, modSrcName, nModes, optValue, oscKindOf, oscType, paramOf, routesOf, SLOTS, type SlotGroup, slotKeys, slotUsed, smpShapes, tableOf, TARGETS, typeDefaults, vget } from "../model/params.ts";
+import { choice, devName, effectChoices, fmtVal, ip, isRecord, loadTime, modeValue, modSrcName, nModes, optValue, oscKindOf, oscType, paramOf, routesOf, SLOTS, type SlotGroup, slotKeys, slotUsed, smpShapes, tableOf, TARGETS, typeDefaults, vget } from "../model/params.ts";
 import { engineDev, instOf, links } from "../model/track.ts";
 import { bytesToB64 } from "../model/bytes.ts";
 import { api, E, selected, tracks } from "./session.ts";
@@ -25,7 +25,7 @@ import { rebuildTracks } from "./arrange.ts";
 import { NAMES } from "./roll.ts";
 import { envView, filtView, LFO_SHAPES, lfoView, oscView, yDb } from "./screens.ts";
 import type { LibItem, Source } from "../state/library.ts";
-import { gsmOf, gsmSlot, gsmUsed, NOBANK, pcmOf, playSample, smpWhat } from "./samples.ts";
+import { gsmOf, gsmSlot, gsmUsed, NOBANK, pcmOf, playSample, recordsUsed, smpWhat } from "./samples.ts";
 import type { Snap } from "../state/snapshot.ts";
 
 /** Makes the status line and the hidden audio-file input and starts the live per-voice view. Call once. */
@@ -90,10 +90,11 @@ export function useGsm(t: UITrack, d: Device, b64: string, label: string, slot =
 }
 // Samples no GSM sampler slot plays still cost bytes in the intro: drop them and renumber the slots.
 function removeUnusedGsm(t: UITrack, d: Device): void {
-  const used = gsmUsed(d), before = snap(), keep: string[] = [], map = new Map<number, number>();
+  // a record slot's entry stays (add-poespack-softsynth), renumbered with the GSM samples kept
+  const used = new Set([...gsmUsed(d), ...recordsUsed(d)]), before = snap(), keep: string[] = [], map = new Map<number, number>();
   (d.samples || []).forEach((b, k) => { if (used.has(k + 1)) { keep.push(b); map.set(k + 1, keep.length); } });
   const n = (d.samples || []).length - keep.length; d.samples = keep;
-  for (const i of [1, 2, 3]) if (oscType(d, i) === 4 && choice(vget(d, ip(`osc${i}.s7`)), 3) === 0) d.values[`osc${i}.sample`] = map.get(Math.round(vget(d, ip(`osc${i}.sample`)))) ?? 0;
+  for (const i of [1, 2, 3]) if ((oscType(d, i) === 4 && choice(vget(d, ip(`osc${i}.s7`)), 3) === 0) || isRecord(oscType(d, i))) d.values[`osc${i}.sample`] = map.get(Math.round(vget(d, ip(`osc${i}.sample`)))) ?? 0;
   livePush(); renderDevice(); commit(before, `${t.name}: removed ${n} unused GSM sample${n === 1 ? "" : "s"}`);
 }
 let wavIn: HTMLInputElement = null as never;  // hidden file input (made by initDevice)
@@ -201,7 +202,7 @@ function deviceActions(): DeviceActions {
     screen: (_t, d, g, i) => g === "env" ? envView(d, i) : g === "filt" ? filtView(d, i) : g === "lfo" ? lfoView(d, i) : oscView(d, i),
     // sampler block (ui/device/Sampler.tsx)
     curVal, smpWhat, gmMissing: () => !lib.catalog()?.gm || NOBANK,
-    gsmUnused: d => { const n = d.samples?.length ?? 0, used = gsmUsed(d); return n > used.size ? n - [...used].filter(k => k >= 1 && k <= n).length : 0; },
+    gsmUnused: d => { const n = d.samples?.length ?? 0, used = new Set([...gsmUsed(d), ...recordsUsed(d)]); return n > used.size ? n - [...used].filter(k => k >= 1 && k <= n).length : 0; },
     playSample: b64 => playSample(b64), openLibrary: src => openLibrary(src), importWav: (t, d, i) => importWav(t, d, i),
     removeUnusedGsm: (t, d) => removeUnusedGsm(t, d), pcm: pcmOf,
     put: (t, d, p, v) => { d.values[p.name] = v; liveParam(t, d, p, v); },
