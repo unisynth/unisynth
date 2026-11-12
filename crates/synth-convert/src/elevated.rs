@@ -261,19 +261,79 @@ pub fn machines(tree: &[u8], force: Option<u8>) -> Result<(u8, Vec<(usize, Machi
     }
 }
 
+/// How a build's synth machine reads note bytes: `cut` (0x7F/0xFF stop the note; without it 0x7F plays note 127),
+/// `glide` (bit 7 on a note is the Receptor build's glide flag; without it bit 7 is dropped).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rules {
+    pub cut: bool,
+    pub glide: bool,
+}
+
+impl Rules {
+    /// No `--build`: cuts and glides both read, as before builds were known.
+    pub const ANY: Rules = Rules { cut: true, glide: true };
+}
+
+/// A build of Mentor's synth whose code was read (`research/elevated-synth.md`): its machine table and note rules.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Build {
+    pub name: &'static str,
+    pub table: u8,
+    pub cut: bool,
+    pub glide: bool,
+}
+
+impl Build {
+    pub fn rules(&self) -> Rules {
+        Rules { cut: self.cut, glide: self.glide }
+    }
+}
+
+/// The known builds (change add-tbc-4k-songs). Sincere and Haumea: Atrium's synth machine without the note-stop check.
+pub const BUILDS: [Build; 6] = [
+    Build { name: "atrium", table: 8, cut: true, glide: false },
+    Build { name: "elevated", table: 7, cut: true, glide: false },
+    Build { name: "receptor", table: 8, cut: true, glide: true },
+    Build { name: "sincere", table: 8, cut: false, glide: false },
+    Build { name: "haumea", table: 7, cut: false, glide: false },
+    // a gate cut on 0x7F only (0xFF would play MIDI 126; the song has none)
+    Build { name: "nucleophile", table: 8, cut: true, glide: false },
+];
+
+/// The build called `name`.
+pub fn build(name: &str) -> Result<Build, ConvError> {
+    BUILDS.iter().find(|b| b.name == name).copied().ok_or_else(|| {
+        input(format!("--build {name}: the builds are {}", BUILDS.iter().map(|b| b.name).collect::<Vec<_>>().join(", ")))
+    })
+}
+
 /// Options of [`convert`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
-    /// The machine table (7 or 8); `None` detects it.
+    /// The machine table (7 or 8); `None` detects it. A `build` sets it.
     pub table: Option<u8>,
+    /// The build's table and note rules; `None` detects the table and reads cuts and glides.
+    pub build: Option<Build>,
     /// Keep only synth machine `k` (tree order): every other synth's volume is 0, as the reference harness does.
     pub solo: Option<usize>,
     /// Seconds after the song's end.
     pub tail: f64,
 }
 
-/// The note events of synth `k`: `(frame, note, Some(velocity) | None for a note-off)`.
+/// The MIDI note of note byte `n` (1–127): `n − 1`. The synth's first frequency, `note_freq_start` =
+/// 1.749869973e-4 cycles per sample, is 7.7168 Hz (a semitone below MIDI 0's 8.1758 Hz, whatever its comment says),
+/// multiplied `2n` times by 2^(1/24) (change add-tbc-4k-songs 7.2).
+fn midi(n: u8) -> u8 {
+    n - 1
+}
+
+/// The note events of synth `k`: `(frame, MIDI note, Some(velocity) | None for a note-off)`.
 pub fn notes(m: &Music, k: usize) -> Result<Vec<(u64, u8, Option<u8>)>, ConvError> {
+    notes_by(m, k, Rules::ANY)
+}
+
+/// [`notes`] under a build's note rules.
+pub fn notes_by(m: &Music, k: usize, rules: Rules) -> Result<Vec<(u64, u8, Option<u8>)>, ConvError> {
     let mut out = vec![];
     let mut sounding: Option<u8> = None;
     for r in 0..m.rows {
@@ -291,7 +351,7 @@ pub fn notes(m: &Music, k: usize) -> Result<Vec<(u64, u8, Option<u8>)>, ConvErro
             match n & 0x7f {
                 // 0x80 too: the synth doubles the byte, so bit 7 alone is an empty step
                 0 => {}
-                0x7f => {
+                0x7f if rules.cut => {
                     // the original renders silence for the note's length (zero envelope or zero gate): a cut
                     if let Some(old) = sounding.take() {
                         out.push((frame, old, None));
@@ -299,6 +359,7 @@ pub fn notes(m: &Music, k: usize) -> Result<Vec<(u64, u8, Option<u8>)>, ConvErro
                 }
                 // bit 7 on a note is the Receptor build's glide flag ([`glides`]); the note is the same
                 n => {
+                    let n = midi(n);
                     out.push((frame, n, Some(100)));
                     sounding = Some(n);
                 }
@@ -310,7 +371,7 @@ pub fn notes(m: &Music, k: usize) -> Result<Vec<(u64, u8, Option<u8>)>, ConvErro
 
 /// A note with the glide flag (bit 7, the Receptor build): from its start the pitch moves linearly in frequency
 /// towards `target`, the next non-empty byte of the same pattern (searched cyclically, so a note late in its pattern
-/// aims at the pattern's first; a cut aims at note 127), at the rate that reaches it `steps` steps later. The slide
+/// aims at the pattern's first; a cut aims at byte 127, MIDI 126), at the rate that reaches it `steps` steps later. The slide
 /// runs on at that rate until something overwrites the note: the next non-empty step in time (`next`), or the note's
 /// own end.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -326,6 +387,14 @@ pub struct Glide {
 
 /// The glides of synth `k` (call after [`notes`], which checks the sequence).
 pub fn glides(m: &Music, k: usize) -> Result<Vec<Glide>, ConvError> {
+    glides_by(m, k, Rules::ANY)
+}
+
+/// [`glides`] under a build's note rules: none without the glide rule.
+pub fn glides_by(m: &Music, k: usize, rules: Rules) -> Result<Vec<Glide>, ConvError> {
+    if !rules.glide {
+        return Ok(vec![]);
+    }
     let byte = |r: usize, s: usize| -> Result<(usize, u8), ConvError> {
         let pat = *m.sequence.get(k * m.rows + r).ok_or_else(|| input(format!("_sequence_data has no row {r} for synth {k}")))? as usize;
         let b = *m.patterns.get(pat * 16 + s).ok_or_else(|| input(format!("synth {k} row {r}: pattern {pat} is outside _pattern_data")))?;
@@ -345,8 +414,8 @@ pub fn glides(m: &Music, k: usize) -> Result<Vec<Glide>, ConvError> {
                 continue;
             }
             let steps = (1..=16).find(|d| m.patterns[pat * 16 + (s + d) % 16] & 0x7f != 0).expect("the note itself");
-            let target = m.patterns[pat * 16 + (s + steps) % 16] & 0x7f;
-            out.push(Glide { frame, note: b & 0x7f, target, steps: steps as u32, next: None });
+            let target = midi(m.patterns[pat * 16 + (s + steps) % 16] & 0x7f);
+            out.push(Glide { frame, note: midi(b & 0x7f), target, steps: steps as u32, next: None });
         }
     }
     Ok(out)
@@ -571,7 +640,8 @@ pub fn effect(m: &Machine, w: &mut Vec<String>, at: usize) -> Option<Dev> {
 /// Converts a song (`asm` = `music.asm`, `header` = `music.h`).
 pub fn convert(asm: &str, header: &str, opt: Options) -> Result<Converted, ConvError> {
     let music = parse(asm, header)?;
-    let (_, ms) = machines(&music.tree, opt.table)?;
+    let (_, ms) = machines(&music.tree, opt.build.map(|b| b.table).or(opt.table))?;
+    let rules = opt.build.map_or(Rules::ANY, |b| b.rules());
     let mut w = vec![];
     let mut devices: Vec<Dev> = vec![];
     let mut lanes: Vec<Vec<Ev>> = vec![];
@@ -587,9 +657,9 @@ pub fn convert(asm: &str, header: &str, opt: Options) -> Result<Converted, ConvE
                 if opt.solo.is_some_and(|k| k != synth) {
                     s.volume = 0.0;
                 }
-                let evs = notes(&music, synth)?;
+                let evs = notes_by(&music, synth, rules)?;
                 let env_len = s.seg.iter().map(|&x| x.max(0) as u64).sum::<u64>();
-                let (shifts, range, bend) = bend_plan(&glides(&music, synth)?, music.step, env_len, frames_u, synth, &mut w);
+                let (shifts, range, bend) = bend_plan(&glides_by(&music, synth, rules)?, music.step, env_len, frames_u, synth, &mut w);
                 let glides = !shifts.is_empty();
                 devices.push(Dev { kind: unisynth::kind::INSTRUMENT, chunk: instrument(&s, synth, glides.then_some(range), &mut w)? });
                 let mut prev = 0u64;

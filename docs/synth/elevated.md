@@ -52,7 +52,13 @@ exactly on the terminator with one stack entry. A tree that reads the same under
 ## Notes
 
 Synth `k` reads rows `k·NUM_ROWS…`. Step `s` of row `r` is at frame `(16r + s)·step`.
-- Note byte n is MIDI note n.
+- **Note byte n is MIDI note n − 1.** The first frequency, `note_freq_start` = 1.749869973·10⁻⁴ cycles per sample, is
+  7.7168 Hz, a semitone below MIDI 0 (the source comment says 8.1758 Hz); it is multiplied `2n` times by `2^(1/24)`.
+  Byte 70 is 440 Hz. Conversions before change add-tbc-4k-songs mapped byte n to MIDI n and played a semitone sharp.
+- **Builds (`--build`).** `atrium`, `elevated`, `nucleophile` (a gate cut on `0x7F` only; its song has no `0xFF`):
+  cuts; `receptor`: cuts and glides; `sincere`, `haumea`: neither: `0x7F` plays MIDI 126 and bit 7 is dropped (their
+  synth machine has no note-stop check). Haumea uses the 7-machine table. Without `--build`, cuts and glides are read
+  and the table is detected.
 - Notes 0 and `0x80` hold whatever sounds.
 - **`0x7F` and `0xFF` cut.** The converter sends a note-off, and a linear envelope ends at once.
 - **Glide (`0x80 | n`, Receptor's build).** Note n slides linearly in frequency towards the next non-empty byte of

@@ -164,7 +164,8 @@ fn notes_follow_rows_and_steps_with_cuts_and_holds() {
     pat[2] = 0x7f;
     pat[16 + 15] = 70; // pattern 1: a note on the last step
     let m = Music { step: 100, rows: 3, patterns: pat, sequence: vec![0, 1, 1, 9, 9, 9], tree: vec![] };
-    assert_eq!(notes(&m, 0).unwrap(), [(0, 61, Some(100)), (200, 61, None), (3100, 70, Some(100)), (4700, 70, Some(100))]);
+    // byte n is MIDI n − 1 (the synth starts a semitone below MIDI 0)
+    assert_eq!(notes(&m, 0).unwrap(), [(0, 60, Some(100)), (200, 60, None), (3100, 69, Some(100)), (4700, 69, Some(100))]);
     // synth 1 reads the second block of rows: pattern 9 is outside the patterns
     assert!(err(notes(&m, 1)).contains("pattern 9"));
     // a cut with nothing sounding sends nothing
@@ -327,13 +328,13 @@ fn ff_cuts_80_holds_and_a_flagged_note_plays_its_note() {
     pat[2] = 0x80; // nothing
     pat[4] = 0xff; // a cut
     let m = Music { step: 100, rows: 1, patterns: pat, sequence: vec![0], tree: vec![] };
-    assert_eq!(notes(&m, 0).unwrap(), [(0, 61, Some(100)), (400, 61, None)]);
+    assert_eq!(notes(&m, 0).unwrap(), [(0, 60, Some(100)), (400, 60, None)]);
 }
 
 #[test]
 fn a_glide_targets_the_next_note_of_its_pattern_cyclically() {
     let mut pat = vec![0u8; 32];
-    pat[1] = 0x80 | 57; // → 69, three steps on
+    pat[1] = 0x80 | 57; // → 69, three steps on (MIDI 56 → 68)
     pat[4] = 69;
     pat[12] = 0x80 | 60; // → 57 (wraps to step 1: five steps), the next note in time is in pattern 1
     pat[16 + 3] = 40;
@@ -341,9 +342,28 @@ fn a_glide_targets_the_next_note_of_its_pattern_cyclically() {
     let m = Music { step: 100, rows: 2, patterns: pat, sequence: vec![0, 1], tree: vec![] };
     let g = glides(&m, 0).unwrap();
     assert_eq!(g.len(), 3);
-    assert_eq!((g[0].frame, g[0].note, g[0].target, g[0].steps, g[0].next), (100, 57, 69, 3, Some(400)));
-    assert_eq!((g[1].frame, g[1].note, g[1].target, g[1].steps, g[1].next), (1200, 60, 57, 5, Some(1900)));
-    assert_eq!((g[2].frame, g[2].target, g[2].steps, g[2].next), (2500, 40, 10, None));
+    assert_eq!((g[0].frame, g[0].note, g[0].target, g[0].steps, g[0].next), (100, 56, 68, 3, Some(400)));
+    assert_eq!((g[1].frame, g[1].note, g[1].target, g[1].steps, g[1].next), (1200, 59, 56, 5, Some(1900)));
+    assert_eq!((g[2].frame, g[2].target, g[2].steps, g[2].next), (2500, 39, 10, None));
+    // a glide towards a cut aims at byte 127: MIDI 126
+    let mut pat = vec![0u8; 16];
+    pat[0] = 0x80 | 60;
+    pat[2] = 0x7f;
+    let m = Music { step: 100, rows: 1, patterns: pat, sequence: vec![0], tree: vec![] };
+    assert_eq!(glides(&m, 0).unwrap()[0].target, 126);
+}
+
+#[test]
+fn byte_70_sounds_at_440_hz() {
+    // note_freq_start (7.7168 Hz) · 2^(140/24) = 440 Hz: MIDI 69
+    let mut tree = synth([16, 64, 60000, 100], 0.0, 1.0, 0.0, 0.5, 1.0, SINE);
+    tree.push(255);
+    let mut pat = vec![0u8; 16];
+    pat[0] = 70;
+    let (t, h) = asm(11025, 1, &pat, &[0], &tree);
+    let l = render(&convert(&t, &h, Options::default()).unwrap().blob, 0.3);
+    let f = hz(&l, 2000, 12000);
+    assert!((f - 440.0).abs() < 0.5, "{f} Hz");
 }
 
 /// The frequency of a sine render between two frames, from its zero crossings.
@@ -363,8 +383,8 @@ fn a_glide_moves_linearly_in_frequency_to_the_next_note() {
     let mut tree = synth([16, 64, 60000, 100], 0.0, 1.0, 0.0, 0.5, 1.0, SINE);
     tree.push(255);
     let mut pat = vec![0u8; 16];
-    pat[0] = 0x80 | 57;
-    pat[2] = 69;
+    pat[0] = 0x80 | 58;
+    pat[2] = 70;
     let (t, h) = asm(11025, 1, &pat, &[0], &tree);
     let c = convert(&t, &h, Options::default()).unwrap();
     let s = SongM::read(&c.blob).unwrap();
@@ -387,8 +407,8 @@ fn a_glide_past_two_octaves_shifts_its_note_into_the_bend_range() {
     let mut tree = synth([16, 64, 60000, 100], 0.0, 1.0, 0.0, 0.5, 1.0, SINE);
     tree.push(255);
     let mut pat = vec![0u8; 16];
-    pat[0] = 0x80 | 40;
-    pat[4] = 65;
+    pat[0] = 0x80 | 41;
+    pat[4] = 66;
     let (t, h) = asm(5000, 1, &pat, &[0], &tree);
     let c = convert(&t, &h, Options::default()).unwrap();
     let s = SongM::read(&c.blob).unwrap();
@@ -413,12 +433,56 @@ fn notes_before_a_glide_keep_their_pitch() {
     let mut tree = synth([16, 64, 60000, 100], 0.0, 1.0, 0.0, 0.5, 1.0, SINE);
     tree.push(255);
     let mut pat = vec![0u8; 16];
-    pat[0] = 57;
-    pat[4] = 0x80 | 57;
-    pat[6] = 69;
+    pat[0] = 58;
+    pat[4] = 0x80 | 58;
+    pat[6] = 70;
     let (t, h) = asm(5000, 1, &pat, &[0], &tree);
     let l = render(&convert(&t, &h, Options::default()).unwrap().blob, 0.8);
     for c in [5000usize, 10000, 17000] {
         assert!((hz(&l, c - 1500, c + 1500) / 220.0 - 1.0).abs() < 0.003, "frame {c}: {} Hz", hz(&l, c - 1500, c + 1500));
     }
+}
+
+// ---- builds (change add-tbc-4k-songs) ----
+
+#[test]
+fn a_build_names_its_table_and_note_rules() {
+    let b = |n: &str| build(n).unwrap();
+    assert_eq!((b("atrium").table, b("elevated").table, b("receptor").table, b("sincere").table, b("haumea").table), (8, 7, 8, 8, 7));
+    assert!(!b("haumea").cut && !b("haumea").glide);
+    assert_eq!(b("nucleophile").rules(), b("atrium").rules());
+    assert!(b("receptor").glide && !b("atrium").glide && !b("sincere").glide);
+    assert!(b("atrium").cut && b("receptor").cut && !b("sincere").cut);
+    let e = err(build("foo"));
+    assert!(e.contains("--build foo") && e.contains("atrium") && e.contains("sincere"), "{e}");
+}
+
+#[test]
+fn without_a_cut_or_glide_rule_the_bytes_are_notes() {
+    // Sincere's synth doubles the byte and plays it: no note-stop at 0x7F, and bit 7 is no flag
+    let mut pat = vec![0u8; 16];
+    pat[0] = 0x80 | 61;
+    pat[2] = 0x80;
+    pat[4] = 0x7f;
+    pat[6] = 0xff;
+    let m = Music { step: 100, rows: 1, patterns: pat, sequence: vec![0], tree: vec![] };
+    let r = build("sincere").unwrap().rules();
+    assert_eq!(notes_by(&m, 0, r).unwrap(), [(0, 60, Some(100)), (400, 126, Some(100)), (600, 126, Some(100))]);
+    assert!(glides_by(&m, 0, r).unwrap().is_empty());
+    // no --build: the rules stay as they were (cuts and glides)
+    assert_eq!(notes(&m, 0).unwrap(), [(0, 60, Some(100)), (400, 60, None)]);
+    assert_eq!(glides(&m, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn the_build_sets_the_table() {
+    // allpass is opcode 7 under Atrium's table; --build elevated reads opcode 7 as unknown
+    let mut tree = plain();
+    tree.push(7);
+    tree.extend([0u8; 12]);
+    tree.push(0xff);
+    let (t, h) = asm(4096, 1, &[0; 16], &[0], &tree);
+    assert!(convert(&t, &h, Options { build: Some(build("atrium").unwrap()), ..Options::default() }).is_ok());
+    let e = err(convert(&t, &h, Options { build: Some(build("elevated").unwrap()), ..Options::default() }));
+    assert!(e.contains("table 7"), "{e}");
 }
