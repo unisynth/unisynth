@@ -69,8 +69,8 @@ their request, adapted version.
 It also holds the two songs of TBC's 4k intros, music by Puryx, played by Mentor's 4k synthesizer: "Atrium" (TBC &
 Loonies, 1st in the PC 4k intro competition at Breakpoint 2008) and "Elevated" (Rgba & TBC, 1st at Breakpoint 2009),
 `atrium.song.json` and `elevated.song.json`, written by `tools/elevated-parity/make-demos.py`. They were converted from
-the intros' song files (`music.asm`) by `synth-convert elevated` (within 0.14 dB loudness and 1.1 dB per octave band of
-the original synth code, which `tools/elevated-parity` assembles and runs; both pass the timing check against captures
+the intros' song files (`music.asm`) by `synth-convert elevated` (within 0.06 dB loudness and 0.8 dB per octave band of
+the original synth code, at its pitch, which `tools/elevated-parity` assembles and runs; both pass the timing check against captures
 of the released intros). Track names are derived from each track's instrument and notes. **Atrium: no licence is
 stated, the music belongs to its authors.** Elevated's public source release (scene.org
 `rgba_tbc_elevated_source.zip`) states the Creative Commons Attribution-NonCommercial-ShareAlike 3.0 Unported licence
@@ -82,10 +82,24 @@ It also holds the song of TBC's "Receptor" (2nd in the PC 4k intro competition a
 31385), music by Puryx, code by Mentor, `receptor.song.json`, also written by `tools/elevated-parity/make-demos.py`. No
 source was released: the song file was carved from the intro's unpacked executable (`tools/elevated-parity`:
 `crinkler-unpack.py`, `carve.py`) and converted by `synth-convert elevated`, its glides as pitch-bend automation. It is
-within 0.22 dB loudness and 0.86 dB per octave band of the intro's own synth code, which `dump-ref.c` runs, and it passes
-the timing check against a capture of the released intro. **No licence is stated, the music belongs to its authors.**
+within 0.03 dB loudness and 0.23 dB per octave band of the intro's own synth code, which `dump-ref.c` runs, at its pitch,
+and it passes the timing check against a capture of the released intro. **No licence is stated, the music belongs to its authors.**
 Permission has not been asked yet: it is published as an adapted reference copy until Puryx and Mentor are asked, and
 is removed at their request.
+
+It also holds three more songs by Puryx on Mentor's synth, carved and converted the same way (change
+add-tbc-4k-songs; `tools/elevated-parity/make-demos.py`): "Sincere" (TBC, 2nd in the combined intro competition at
+Solskogen 2008; pouet 51003, Demozoo 1638), `sincere.song.json`; "Haumea" (Loonies & TBC & Excess, 1st in the combined
+4k intro competition at Function 2008; pouet 51775, Demozoo 51325), `haumea.song.json`; and "Nucleophile" (Portal
+Process & TBC, 1st in the PC 4k intro competition at Assembly 2008; pouet 51114, Demozoo 31623),
+`nucleophile.song.json`. Each is within 0.08 dB loudness and 0.35 dB per octave band of its intro's own synth code, at
+its pitch; Sincere and Nucleophile pass the timing check against captures of the released intros, and Haumea's capture
+matches in every octave band (its timing check is inconclusive for an ambient song, as for the original code's own
+render). **No licence is stated, the music belongs to its authors.** Permission has not been asked yet: they are
+published as adapted reference copies until Puryx and Mentor are asked, and are removed at their request.
+
+The songs of Mentor's synth published before change add-tbc-4k-songs (Atrium, Elevated, Receptor) played a semitone
+sharp; they were corrected and republished.
 
 It also holds "Alien Sex Clone", the soundtrack of Fudge's 64K intro that won the PC 64K intro competition at The Party
 1998, music by Simon (Demozoo 21494; Demozoo music 202313 credits Echo and Simn for the final version of the song),
