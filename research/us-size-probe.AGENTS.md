@@ -17,5 +17,8 @@ Pull-only (not auto-injected).
 - `marginal.sh [feature…]`: all-modules build against each leaf feature removed → `out/marginal.csv` (feature,raw,xz). Leaves include `us-voice-*`.
 - `ablate.sh [switch…]`: per song, the compo build against one optional voice path stubbed out via `--cfg us_ablate="<switch>"` (`a+b` combines; default unison mono glide lfo ctl oneshot spread fine steal; stubs are temporary edits, not committed) → `out/ablate.csv` (song,switch,raw,xz).
 
+## Findings
+- x87-only codegen (2026-11, not adopted, files removed): custom i686 MSVC spec without `rustc-abi: x86-sse2`, `cpu: pentium`, `-Zbuild-std`, vs its SSE2 twin. Raw +2.5–5 KB, xz −0.15…−1 KB, squishy ±0 (WS/TF songs) or −512 B (V2 songs). x87 ignores MXCSR FTZ/DAZ (breaks synth-core Determinism, denormal stalls); speed not measured (macOS Wine 5 runs no 32-bit PE).
+
 ## History
 See change: shrink-unified-synth, add-v2-import, unify-v2-algorithms.
