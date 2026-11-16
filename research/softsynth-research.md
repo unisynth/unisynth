@@ -440,7 +440,19 @@ What `shrink-unified-synth` did, in order: module arms guarded by `cfg!(feature)
 (`us-matrix`, −1 KB for a song without routes), the song as Rust with the load-time validation left out (`synth-convert rust` + `us-trusted`,
 −0.5 to −1 KB on every song), automation as a feature (`us-automation`, −0.5 KB for a song without lanes). The legacy engines still carry their
 ~10 KB of `libm`. Per-instrument specialization was measured out (one voice copy per instrument), as were matrix target groups (gating them
-grew the code).
+grew the code). So was folding song-constant parameters (2026-11, branch `spike/const-fold`): the parameters with one value in every
+instrument, no lane and no controller (174–237 of the first 240) read as compile-time constants (`US_FIXED`, read only where the index is
+statically known) save 40–180 xz B per reference song (squishy: Global Groove −512, the others unchanged), bit-exact; reading them through
+the constant table at run-time indices grows the build by ~2 KB raw. The bytes are in fixed structure, not parameter-dependent branches.
+
+**Mixer and song data (2026-11, branch `spike/mixer-attr`).** Stubbing parts of the `synth-core` mixer in the LTO compo build
+(`--cfg us_ablate`): the quiet-track skip and the automation walk are already gone (0 B), the player's load checks are 100–270 xz B.
+The no-inline attribution (`attr.sh`) overstates the mixer. Split by PE section, `.rdata` is the baked song, and it is large: turtles
+`.text` 24.6 K / `.rdata` 13.3 K xz (lanes section 91.8 KB raw, 16 672 events), Elysian 29.4 K / 25.1 K (devices 25 KB, mostly samples;
+lanes 35 KB), Global Groove 16.0 K / 0.9 K. Lanes stored column-wise (counts, varint deltas, notes, velocities) instead of 5–6-byte
+interleaved events, patched into the exe and packed: squishy turtles 29 184 → 27 648 (−1.5 K; on its 1/960-beat tick grid 27 136,
+−2.0 K), Elysian 46 592 → 46 080; xz on the lanes alone −0.4 to −4.1 K per song. The decoder is not counted. The WaveSabre songs
+are on no tempo grid. Splitting the device chunks the same way (indices, f32 byte planes) packs worse on every song.
 
 - **Compile configuration matters little for the ratio, a lot for the absolute size.** Opt-level z is smallest in all cases; s costs 0–5 %, opt-level 3
   costs 7–29 % for the legacy engines and 9–17 % for the unified synth. Rebuilding core with `optimize_for_size` and immediate-abort saves 0.5–1 KB (about 1–3 %). `-Zmerge-functions=aliases`
