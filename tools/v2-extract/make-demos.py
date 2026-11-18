@@ -67,6 +67,12 @@ PERMITTED = {
             "him and is removed at his request."),
     "Agoston": ("Agoston is the joint alias of Teo and Vincenzo; they gave permission (2026-11-09) to publish Agoston's "
                 "music here as adapted versions; the music belongs to them and is removed at their request."),
+    "Last Minute Tours": ("Last Minute Tours is Teo's alias; Teo gave permission (2026-11-09) to publish his music here as "
+                          "adapted versions; the music belongs to him and is removed at his request."),
+    "Izard": ("Izard gave permission (2026-11-10) to publish his music here as adapted versions; the music belongs to "
+              "him and is removed at his request."),
+    "505": ("505 (Nils Feske) gave permission (2026-11-16) to publish his music here as adapted versions, as long as "
+            "the project stays non-commercial; the music belongs to him and is removed at his request."),
 }
 # authors whose songs are not published here (keyed by the song's author credit): removed on request
 WITHDRAWN = {"Cyborg Jeff"}

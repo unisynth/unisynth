@@ -487,6 +487,14 @@ footer { margin-top: 160px; border-top: 1px solid var(--line); background: var(-
           <div class="ft"><svg class="knob" viewBox="0 0 52 52" data-v="1" aria-hidden="true"></svg><div><span class="n">2/2</span><span class="u">soundtracks within 0.14 dB of the original code</span></div></div>
         </div>
       </article>
+      <article class="dev w8 rv" style="--acc: var(--osc)">
+        <div class="devhd"><span class="led"></span>1998 · sample generators</div>
+        <div class="body">
+          <h3>A 64K intro's samples, as oscillators</h3>
+          <p>Fudge's Alien Sex Clone and Quad's Theta and Pure (GUS 64K intros, 1998) computed their XM samples at start-up. Their generators were read from the running executables and are now oscillator types: Shaper tone and Sweep drum for Fudge; Phrase voice, Additive pad, Sine chirp, Partial stack, Sine mix and Noise burst for Quad's poespack. Each plays its generator live at the note's speed, as the original sample did, without the 8-bit rounding. Key follow and time follow turn it into a synth, from filters that follow the note to a fixed time base. At the original pitch every value is computed once per voice. The three soundtracks are on the <a href="songs/">songs page</a>.</p>
+          <div class="ft"><svg class="knob" viewBox="0 0 52 52" data-v="1" aria-hidden="true"></svg><div><span class="n">3/3</span><span class="u">soundtracks within 0.2 dB of the original XMs</span></div></div>
+        </div>
+      </article>
     </div>
   </div>
 </section>
@@ -564,9 +572,9 @@ footer { margin-top: 160px; border-top: 1px solid var(--line); background: var(-
       <li class="rv"><h3>Port first, then unify</h3><p>WaveSabre and Tunefish 4 were ported to Rust and checked against upstream before anything was merged. The Tunefish port passed on the first run.</p></li>
       <li class="rv"><h3>Old engines as oracles</h3><p>The legacy engines stay in the tree as judges until a parity report passes and an A/B listen is signed off. Where no port exists, the original code is the judge: Mentor's 4k synth is assembled from its source and run under Wine.</p></li>
       <li class="rv"><h3>Measurements redesign it</h3><p>The first full run found mono noise 3–5 dB low, 2 ms envelopes 1.75 dB quiet, voices that would not die and a matrix scan eating a quarter of the time. Each became a fix.</p></li>
-      <li class="rv"><h3>Reverse-engineer what shipped</h3><p>Two 1997 DOS intros by The Black Lotus ran under an x86 emulator until their music started. The rebuilt generator reproduces every sample byte for byte: 32 of 32, 66 of 66.</p></li>
+      <li class="rv"><h3>Reverse-engineer what shipped</h3><p>Two 1997 DOS intros by The Black Lotus ran under an x86 emulator until their music started. The rebuilt generator reproduces every sample byte for byte: 32 of 32, 66 of 66. The 1998 GUS intros by Fudge and Quad went the same way: their generators' arguments, read while the intro computed its samples, reproduce them at the original pitch.</p></li>
       <li class="rv"><h3>Measure size, never guess</h3><p>Bare i686 probes, packed with squishy and xz, in six compile configurations. Per-module cost and ablation builds. Ideas that made the player bigger are written down too.</p></li>
-      <li class="rv"><h3>Ask the musicians</h3><p>Released music is published only as credited, adapted versions while its authors are asked, and comes down at their request. Teo said yes first. Original recordings and engine sources stay off the repository.</p></li>
+      <li class="rv"><h3>Ask the musicians</h3><p>Released music is published only as credited, adapted versions while its authors are asked, and comes down at their request. Teo said yes first; Izard, Filippp, MaV and 505 followed. Original recordings and engine sources stay off the repository.</p></li>
     </ol>
   </div>
 </section>

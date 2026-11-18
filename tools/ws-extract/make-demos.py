@@ -19,6 +19,10 @@ BIN = os.path.join(ROOT, "target/release")
 PERMITTED = {
     "Teo": ("Teo gave permission (2026-11-09) to publish his music here as adapted versions; the music belongs to "
             "him and is removed at his request."),
+    "Filippp": ("Filippp gave permission (2026-11-10) to publish his music here as adapted versions; the music belongs "
+                "to him and is removed at his request."),
+    "MaV": ("MaV gave permission (2026-11-10) to publish his music here as adapted versions; the music belongs to "
+            "him and is removed at his request."),
 }
 KINDS = ["Falcon", "Slaughter", "Thunder", "Scissor", "Leveller", "Crusher", "Echo", "Smasher", "Chamber", "Twister",
          "Cathedral", "Adultery", "Specimen", "Screwdriver"]  # 13: qm210 fork waveshaper

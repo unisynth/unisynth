@@ -33,8 +33,9 @@ Each file's `meta` names the production, its authors and music credit (Demozoo),
 or Demozoo link, and says that it is an adapted version (converted to the unified synth, within 0.5 dB loudness and
 ~1 dB per octave band of the original engine). Track names are derived from instrument and notes, not the authors'.
 The full list and the productions that could not be extracted are in `research/wavesabre-intros.md`.
-Exception: Teo gave permission (2026-11-09) for his music, so `hydra`, `lint-c`, `ouefvoke` and `invot-teih-martx` are published with
-his permission (see below).
+Exceptions: Teo gave permission (2026-11-09) for his music, so `hydra`, `lint-c`, `ouefvoke` and `invot-teih-martx` are published with
+his permission; Filippp (`electromagination`) and MaV (`4o4-instance`, `hold-da-bass-up`) gave permission on 2026-11-10
+(see below).
 
 It also holds three songs of The Black Lotus's 1997 64K intros, music by Probe: "Smokeout" (Jizz, 1st at Wired 1997)
 and "over2" and "bluish" (Stash, 1st at The Party 1997), titles from Demozoo, `tbl-*.song.json`. They are converted
@@ -136,6 +137,7 @@ by `tools/v2-extract/make-demos.py`:
 - 10 by Teo from modland's own V2 directory (`pub/modules/V2/Teo/`, `teo-*.song.json`), published with his permission
 - 1 carved by v2redux from Teo's release executable Ivory (Revision 2015, after `upx -d`), `teo-ivory.song.json`, published with his permission
 - 2 by Agoston (Teo and Vincenzo's joint alias) among modland's V2 songs below, `agoston-*.song.json`, published with their permission
+- 1 by Last Minute Tours (Teo's alias), 2 by Izard and 5 by 505 among modland's V2 songs below, published with their permission
 - 84 more from modland's own V2 directory that the v2m-player collection lacks (by checksum; 6 other versions of
   songs already here and a second copy of one file are left out); a `coop-Other` folder credits both authors
 
@@ -159,6 +161,19 @@ Agoston is the joint alias of Teo and Vincenzo. They gave permission on 2026-11-
 songs `v2/agoston-female.song.json` (female) and `v2/agoston-ag04-les-ters.song.json` (ag04 - les'ters, from modland's
 `pub/modules/V2/Agoston/`). The music belongs to them; a song is removed at their request. Vincenzo's own Nightform
 (`nightform`, Digital Dynamite and Lethargy, 2026) is not covered and stays pending.
+
+Last Minute Tours is Teo's alias (he said so on 2026-11-10), so his 2026-11-09 permission covers
+`v2/last-minute-tours-good-bye-breakpoint.song.json` (good bye breakpoint, from modland's
+`pub/modules/V2/Last Minute Tours/`). On 2026-11-10 Teo also passed on these permissions: Izard (Inque) for the V2
+songs `v2/izard-antiphore.song.json` and `v2/izard-dahlia.song.json`, Filippp for `electromagination` (Electromagination,
+2024) and MaV for `4o4-instance` (4o4 Instance, 2026) and `hold-da-bass-up` (Hold Da Bass Up, 2026). Virgill gave
+permission in advance; none of his songs is here yet. The music belongs to its authors; a song is removed at its
+author's request.
+
+505 (Nils Feske) gave permission on 2026-11-16 for his five V2 songs, `v2/505-banjo-man.song.json`,
+`v2/505-geekcamp.song.json`, `v2/505-metro.song.json`, `v2/505-no-exit.song.json` and `v2/505-that-way.song.json`
+(banjo man, geekcamp, metro, no exit, that way), **as long as this project stays non-commercial**. The music belongs to
+him; a song is removed at his request.
 
 ## MIT (WaveSabre)
 

@@ -3,7 +3,9 @@
 The songs in `project/music/released/` (no licence; see `project/music/NOTICE.md`) are published while their authors
 are asked. This page holds the request template and every composer to ask, generated from each song's `meta.author`
 (2026-11-09). Teo already gave permission (his songs are not listed) and helps reach the other musicians. Agoston,
-Teo and Vincenzo's joint alias, gave permission for its two songs (not listed either).
+Teo and Vincenzo's joint alias, gave permission for its two songs (not listed either), and so did Last Minute Tours
+(Teo's alias), Izard, Filippp and MaV (2026-11-10, passed on by Teo; not listed), and 505 (2026-11-16, non-commercial
+use; still listed below).
 
 ## Request template
 
@@ -33,11 +35,11 @@ Thanks for the music, and for making it in a 64k synth in the first place.
 robson / Exceed
 ```
 
-## Composers named (91 entries, 334 songs)
+## Composers named (88 entries, 329 songs)
 
 Grouped by the credited nick; co-credits stay together. Collection = which engine the song came from.
 
-- 505 — 5 song(s), V2: banjo man, geekcamp, metro, no exit, that way
+- 505 — 5 song(s), V2: banjo man, geekcamp, metro, no exit, that way (permission 2026-11-16, non-commercial)
 - Andr00 — 1 song(s), V2: diatom
 - Bionic — 1 song(s), V2: muppets
 - Chip (ES) — 3 song(s), V2: invasors from the planet disco, no tv, saga monster system
@@ -53,7 +55,6 @@ Grouped by the credited nick; co-credits stay together. Collection = which engin
 - Dubmood — 2 song(s), V2: the scene is dead, we have accidently borrowed your votedisk
 - Eladamri — 3 song(s), WaveSabre: Breaking Waves, Skranglefant, Try Stopping.
 - Entropy — 1 song(s), V2: fr-010 art-entroxion-sanxion remix
-- Filippp — 1 song(s), WaveSabre: Electromagination
 - Freefall — 12 song(s), V2: ajoj, alone in the dark, axel f (remake), captain jack, danza kuduro, down the rabbithole … (+6 more)
 - Groovemasta 04 — 1 song(s), V2: elektrospack
 - H0ffman (H0ffman, Ivory Labs, Quadtrip, Logicoma) — 3 song(s), WaveSabre: astrophage, Makeshift Reprise, The Secret Service Agency
@@ -62,7 +63,6 @@ Grouped by the credited nick; co-credits stay together. Collection = which engin
 - Huepow00 — 1 song(s), V2: rustyruins ala v2
 - Icefall — 16 song(s), V2: 5 minutes, boloto rise, boloto walk, digitale i - sine novel, digitale ii - narratones, dispelled illusion … (+10 more)
 - IJs — 2 song(s), V2: multi theft auto credits, that progressive trance-like song
-- Izard — 2 song(s), V2: antiphore, dahlia
 - Jandor — 1 song(s), V2: stars
 - Kaktusen — 3 song(s), V2: klaxton, konami, mupй
 - KB (farbrausch) — 19 song(s), V2: fr-011 picknick in the meadows, fr-011 picknick in the meadows-brullwurfel edition, fr-013 flybye, fr-013 flybye-loader-brullwurfel edition, fr-013 flybye-main, fr-013 flybye-main-brullwurfel edition … (+13 more)
@@ -81,7 +81,6 @@ Grouped by the credited nick; co-credits stay together. Collection = which engin
 - MAP — 3 song(s), V2: coop-Cosowi--rewind, guck an die wand, mein planlos land
 - MAP and Dgazz — 1 song(s), V2: to-ma-to
 - Marlon — 2 song(s), V2: multiscenist, zuibath
-- MaV — 2 song(s), WaveSabre: 4o4 Instance, Hold Da Bass Up
 - Melwyn — 1 song(s), V2: precision
 - Melwyn and Little Bitchard (farbrausch) — 3 song(s), V2: fr-065 euphotic, pelagic zone (euphotic depth edit), pzero (fr_public v2/v2m)
 - Mixer — 2 song(s), V2: chelewa, incognito
@@ -129,7 +128,7 @@ Grouped by the credited nick; co-credits stay together. Collection = which engin
 - Yoda — 2 song(s), V2: fr-minus-03-party, fr-minus-03.2 rausch-o-mat
 - Zugly — 5 song(s), V2: corporate seeds pvp, farwerkk 003, morning upanishad, ripoff iii, zi5 this machine
 
-## Composers not known (122 songs)
+## Composers not known (121 songs)
 
 Credited only to a release group, a project or an uploader. Most are V2 keygen and cracktro tunes from the V2M
 collection (via modland), whose musicians are rarely named.
@@ -153,7 +152,6 @@ collection (via modland), whose musicians are rarely named.
 - cracktro/keygen release group: RES — 1 song(s): RES-File Recovery 7.3b111 kg
 - cracktro/keygen release group: TLG — 1 song(s): TLG-Alawar Games UniCrack 0.5
 - Green Wave Studios (group or project name only) — 1 song(s): god mocks each of us
-- Last Minute Tours (group or project name only) — 1 song(s): good bye breakpoint
 - The Compo Xaviours (group or project name only) — 1 song(s): polymono
 
 ## Status
@@ -162,5 +160,12 @@ collection (via modland), whose musicians are rarely named.
 |---|---|---|
 | Teo | 2026-11-09 | yes, all his music (`NOTICE.md` "Published with permission") |
 | Agoston (Teo and Vincenzo) | 2026-11-09 | yes, both songs (female, ag04 - les'ters); Vincenzo's Nightform still to ask |
+| Last Minute Tours | 2026-11-10 | Teo's alias: covered by his permission (good bye breakpoint) |
+| Izard (Inque) | via Teo | yes, 2026-11-10 (antiphore, dahlia) |
+| Filippp | via Teo | yes, 2026-11-10 (Electromagination) |
+| MaV | via Teo | yes, 2026-11-10 (4o4 Instance, Hold Da Bass Up) |
+| 505 (Nils Feske) | 2026-11-10 (mail) | yes, 2026-11-16, as long as the project stays non-commercial (all 5 V2 songs) |
+| Virgill | via Teo | yes in advance, 2026-11-10 (no songs here yet) |
+| Cyborg Jeff | | not asked; his 4 V2 songs removed 2026-11-09 at Teo's advice |
 | Brain Control (Skyrunner, mad, payne) | | |
 | Puryx and Mentor (TBC): Atrium, Elevated (asked); Receptor, Sincere, Haumea, Nucleophile (to add to the request) | via Teo | |

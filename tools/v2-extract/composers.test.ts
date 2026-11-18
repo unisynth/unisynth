@@ -34,13 +34,24 @@ test("songs without a credit say so", () => {
   }
 });
 
-test("Agoston (Teo and Vincenzo's joint alias) is published with permission; every other song states its permission or the licence note", () => {
+test("Agoston (Teo and Vincenzo's joint alias) and Last Minute Tours (Teo's alias) are published with permission; every other song states its permission or the licence note", () => {
   for (const slug of ["agoston-female", "agoston-ag04-les-ters"]) {
     const m = meta(slug);
     expect(m.author, slug).toBe("Agoston");
     expect(m.description, slug).toContain("Agoston is the joint alias of Teo and Vincenzo");
     expect(m.description, slug).toContain("gave permission");
     expect(m.description, slug).not.toContain("while its authors are asked for permission");
+  }
+  const lmt = meta("last-minute-tours-good-bye-breakpoint");
+  expect(lmt.author).toBe("Last Minute Tours");
+  expect(lmt.description).toContain("Last Minute Tours is Teo's alias");
+  expect(lmt.description).not.toContain("while its authors are asked for permission");
+  for (const slug of ["izard-antiphore", "izard-dahlia"]) {
+    expect(meta(slug).description, slug).toContain("Izard gave permission (2026-11-10)");
+  }
+  for (const slug of ["505-banjo-man", "505-geekcamp", "505-metro", "505-no-exit", "505-that-way"]) {
+    expect(meta(slug).description, slug).toContain("505 (Nils Feske) gave permission (2026-11-16)");
+    expect(meta(slug).description, slug).toContain("non-commercial");
   }
   for (const f of readdirSync(DIR)) {
     const d: string = JSON.parse(readFileSync(DIR + f, "utf8")).meta.description;
