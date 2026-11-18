@@ -123,12 +123,14 @@ export function recordSummary(d: Device, i: number, bytes: (b64: string) => Uint
   if (!isRecord(ty)) return "";
   if (!b64) return `no record (sample ${idx || "–"} of ${d.samples?.length ?? 0}): the instrument does not load`;
   const b = bytes(b64), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  if (b.length < 13 || b[0] !== 0x45 || b[1] !== 0x52) return `sample ${idx} is not a record`;
-  const kind = b[3]!, flags = b[4]!, frames = dv.getUint32(9, true);
+  if (b.length < 17 || b[0] !== 0x45 || b[1] !== 0x52) return `sample ${idx} is not a record`;
+  if (b[2] !== 2) return `sample ${idx} is a version ${b[2]} record (this build plays version 2)`;
+  const kind = b[3]!, flags = b[4]!, frames = dv.getUint32(9, true), rate = dv.getFloat32(13, true);
   const label = OSC_KINDS[17 + kind] ?? `kind ${kind}`;
   if (17 + kind !== ty) return `sample ${idx} is a ${label} record, not ${OSC_KINDS[ty]}: the instrument does not load`;
-  const steps = kind === 1 && b.length > 19 ? ` · ${b[19]} step${b[19] === 1 ? "" : "s"}` : "";
-  return `${label} record ${idx} · ${frames.toLocaleString("en")} frames${steps}${flags & 2 ? " · comb" : ""}${flags & 1 ? " · Pure build" : ""}`;
+  const steps = kind === 1 && b.length > 23 ? ` · ${b[23]} step${b[23] === 1 ? "" : "s"}` : "";
+  const hz = `${Math.round(rate).toLocaleString("en")} Hz`;
+  return `${label} record ${idx} · ${frames.toLocaleString("en")} frames at ${hz}${steps}${flags & 2 ? " · comb" : ""}${flags & 1 ? " · Pure build" : ""}`;
 }
 
 /** `x` stored to f32 rounding toward zero (the original's FPU mode; unisynth `engine::f32t`). */

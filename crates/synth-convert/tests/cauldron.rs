@@ -312,22 +312,23 @@ fn the_xm_cli_converts_and_writes_nothing_on_error() {
     let o = run(&xm, &out);
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{err}");
-    assert!(err.contains("lead-frames") && err.contains("tracks 13 phrase") && err.contains("layers 591 dropped"), "{err}");
+    assert!(err.contains("lead-frames") && err.contains("tracks 13 phrase") && err.contains("layers 604 dropped"), "{err}");
     assert!(std::fs::metadata(&out).unwrap().len() < std::fs::metadata(&layered).unwrap().len());
     let blob = std::fs::read(&out).unwrap();
     loads_and_renders(&blob);
-    // no generated sample data: the only samples are the stored ones, one per stored-sample track (11)
+    // no generated sample data: the only samples are the stored ones, one per stored-sample track (7)
     let song = synth_convert::model::SongM::read(&blob).unwrap();
     let samples: usize = song.devices.iter().filter(|d| d.kind == unisynth::kind::INSTRUMENT).map(|d| unisynth::chunk::Chunk::parse(&d.chunk).unwrap().sample_count()).sum();
-    assert!(err.contains("11 stored"), "{err}");
-    assert_eq!(samples, 11);
-    // the dropped layers' echo and room as effects on the tracks (no extra tracks); none with --dry
+    assert!(err.contains("7 stored"), "{err}");
+    assert_eq!(samples, 7);
+    // the dropped layers' echo and room as effects on the tracks, the room shared on one bus (one extra track); none
+    // with --dry
     let fx = |s: &synth_convert::model::SongM, k: u8| s.devices.iter().filter(|d| d.kind == k).count();
-    assert!(err.contains("ambience ") && fx(&song, unisynth::kind::REVERB) > 0, "{err}");
+    assert!(err.contains("ambience ") && fx(&song, unisynth::kind::REVERB) == 1, "{err}");
     let dry = dir.join("dry.song");
     let o = run_with(&xm, &dry, &["--dry"]);
     let dry = synth_convert::model::SongM::read(&std::fs::read(&dry).unwrap()).unwrap();
-    assert!(o.status.success() && fx(&dry, unisynth::kind::REVERB) == 0 && dry.tracks.len() == song.tracks.len());
+    assert!(o.status.success() && fx(&dry, unisynth::kind::REVERB) == 0 && dry.tracks.len() + 1 == song.tracks.len());
     assert!(fx(&dry, unisynth::kind::DELAY) < fx(&song, unisynth::kind::DELAY));
     // an unsupported effect
     let bad = dir.join("bad.xm");

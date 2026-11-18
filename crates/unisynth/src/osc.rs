@@ -49,14 +49,29 @@ pub use record::RecRun;
 #[cfg(not(feature = "us-osc-record"))]
 pub type RecRun<'a> = core::marker::PhantomData<&'a ()>;
 
-/// A record slot's frame (change add-poespack-softsynth): its run's frames at `256·hz` engine frames per second
-/// through the clocked resampler, as an engine type's (no send).
+/// A record slot's frame (change add-poespack-softsynth, design D10, D14): its run's frames through the clocked
+/// resampler (no send). The slot pitch `256·hz` over the reference rate is the ratio `r`; the run's clock follows it as
+/// `r^q` (time follow), the generator's pitch is the rest ([`record_clock`]).
 #[cfg(feature = "us-osc-record")]
 pub(crate) fn record_sample(slot: &mut Slot, run: &mut RecRun, r: &mut SlotRamps) -> (f32, f32, f32) {
     let (inc, gain, mix) = (r.inc.next(), r.gain.next(), r.mix.next());
-    let _ = (r.pm_out.next(), r.feedback.next(), r.wf.next(), r.pw.next(), r.det.next(), r.spread.next(), r.drive.next());
-    let y = resampled(slot, engine::FRAMES_PER_CYCLE * inc as f64, |_| run.next()) * gain;
+    // shape 0 is the key-follow amount, shape 1 the time follow (`params::shape::REC_*`)
+    let (kf, tf) = (r.wf.next(), r.pw.next());
+    let _ = (r.pm_out.next(), r.feedback.next(), r.det.next(), r.spread.next(), r.drive.next());
+    let (tick, pitch) = record_clock(run.tick, inc, kf, tf);
+    let y = resampled(slot, tick, |_| run.next(pitch)) * gain;
     (y * mix, y * mix, 0.0)
+}
+
+/// A record slot's clock (call frames per output frame) and generator pitch (design D14): with `r` the slot pitch
+/// over the reference rate (`tick` call frames per output frame), the clock is `tick·r^tf`, the pitch `r^(1−tf)` with
+/// its filters at key follow `kf`. At `tf` = 1 the pitch is exactly 1 (the original's arithmetic).
+#[cfg(feature = "us-osc-record")]
+pub(crate) fn record_clock(tick: f64, inc: f32, kf: f32, tf: f32) -> (f64, record::Pitch) {
+    let r = engine::FRAMES_PER_CYCLE * inc as f64 / tick;
+    let tf = (tf as f64).clamp(0.0, 1.0);
+    let (clock, rest) = if tf == 1.0 { (r, 1.0) } else if tf == 0.0 { (1.0, r) } else { (libm::pow(r, tf), libm::pow(r, 1.0 - tf)) };
+    (tick * clock, record::Pitch::new(rest, kf as f64))
 }
 #[cfg(not(feature = "us-osc-record"))]
 pub(crate) fn record_sample(_: &mut Slot, _: &mut RecRun, _: &mut SlotRamps) -> (f32, f32, f32) {

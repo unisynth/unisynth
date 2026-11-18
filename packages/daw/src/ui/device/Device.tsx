@@ -69,7 +69,7 @@ const OSC_COMMON = ["tracking", "coarse", "fine", "octave", "ratio", "ratio_fine
 // the common fields a kind reads, where it is not all of them: an engine type (add-fudge-softsynth) always tracks the
 // note, and its tracking, PM out and feedback are the converter's start and direction bytes, fixed Hz unused
 const ENGINE_COMMON = ["coarse", "fine", "octave", "ratio", "gain", "mix", "pan"];
-// the record types (add-poespack-softsynth) read the same fields; their sound is the record (no shape fields)
+// the record types (add-poespack-softsynth) read the same fields; their sound is the record, plus key follow (s0) and time follow (s1)
 const OSC_COMMON_BY_TYPE: Record<number, string[]> = { 16: ENGINE_COMMON, 17: ENGINE_COMMON, 18: ENGINE_COMMON, 19: ENGINE_COMMON,
   20: ENGINE_COMMON, 21: ENGINE_COMMON, 22: ENGINE_COMMON, 23: ENGINE_COMMON };
 const OSC_SHAPES: Record<number, (string | null)[]> = { 1: ["waveform"], 2: ["waveform", "pulse width"], 3: ["bandwidth", "harmonics", "damp", "scale", "mod", "drive", "layers", "layer detune", "layer spread"],
@@ -86,7 +86,11 @@ const OSC_SHAPES: Record<number, (string | null)[]> = { 1: ["waveform"], 2: ["wa
   15: ["wave", "phase shift", "detune", "polarity"],
   // engine types (add-fudge-softsynth): Fudge's tone and sweep drum, their nine shape values (unisynth osc::engine)
   16: ["carrier", "modulator", "depth", "volume", "drive", "shape", "FM", "rate"],
-  17: ["volume", "start freq", "sweep", "growth", "drive", "shape", "env start", "env slope", "env curve"] };  // s1 loop mode, s2 boundary, s5 reverse, s6 interp, s7 source: samplerPre; index: osc<i>.sample
+  17: ["volume", "start freq", "sweep", "growth", "drive", "shape", "env start", "env slope", "env curve"],
+  // record types (add-poespack-softsynth D10, D14): s0 = key follow, the filters following the note (0 none, 1 as the
+  // original); s1 = time follow, the generator's clock following the note (1 the original's speed, 0 a fixed time base)
+  18: ["key follow", "time follow"], 19: ["key follow", "time follow"], 20: ["key follow", "time follow"],
+  21: ["key follow", "time follow"], 22: ["key follow", "time follow"], 23: ["key follow", "time follow"] };  // s1 loop mode, s2 boundary, s5 reverse, s6 interp, s7 source: samplerPre; index: osc<i>.sample
 const range = (n: number) => [...Array(n)].map((_, k) => k + 1);
 /** A Points slot's own fields and their labels (`osc<i>.<field>`); `mode<k>` ends at point k. */
 const POINT_LABELS: Record<string, string> = { points: "points", mode1: "seg 1", mode2: "seg 2", mode3: "seg 3", mode4: "seg 4", mode_last: "last seg",

@@ -189,17 +189,22 @@ test("record types: kinds 18–23 by label, no defaults on a type change, the re
   expect(P.isRecord(17)).toBe(false);
   // a 16-step phrase record of 28 800 frames with a comb (Pure's build): the header and the step count
   const rec = new Uint8Array(40);
-  rec.set([0x45, 0x52, 1, 1, 3]);
+  rec.set([0x45, 0x52, 2, 1, 3]);
   new DataView(rec.buffer).setInt32(5, -97, true);
   new DataView(rec.buffer).setUint32(9, 28800, true);
-  rec[19] = 16;
+  new DataView(rec.buffer).setFloat32(13, 16726, true);
+  rec[23] = 16;
   const d = inst({ "osc1.type": P.optValue("osc1.type", "Phrase voice"), "osc1.sample": 1 });
   d.samples = [bytesToB64(rec)];
-  expect(P.recordSummary(d, 1, b64ToBytes)).toBe("Phrase voice record 1 · 28,800 frames · 16 steps · comb · Pure build");
+  expect(P.recordSummary(d, 1, b64ToBytes)).toBe("Phrase voice record 1 · 28,800 frames at 16,726 Hz · 16 steps · comb · Pure build");
   const pad = inst({ "osc1.type": P.optValue("osc1.type", "Additive pad"), "osc1.sample": 1 });
   pad.samples = d.samples;
   expect(P.recordSummary(pad, 1, b64ToBytes)).toBe("sample 1 is a Phrase voice record, not Additive pad: the instrument does not load");
   d.values["osc1.sample"] = 2;
   expect(P.recordSummary(d, 1, b64ToBytes)).toContain("no record");
   expect(P.recordSummary(inst({}), 1, b64ToBytes)).toBe("");
+  rec[2] = 1;
+  d.samples = [bytesToB64(rec)];
+  d.values["osc1.sample"] = 1;
+  expect(P.recordSummary(d, 1, b64ToBytes)).toBe("sample 1 is a version 1 record (this build plays version 2)");
 });

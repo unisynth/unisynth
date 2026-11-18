@@ -734,11 +734,13 @@ Catmull-Rom, latency 2 engine frames, the reconstruction low-pass below one engi
 
 Quad's sample generators (Pure and Theta, 1998; change add-poespack-softsynth, `osc/record.rs`) at type positions
 11–21: Phrase voice (11), Additive pad (13), Sine chirp (15), Partial stack (17), Sine mix (19), Noise burst (21).
-Each feature enables the internal `us-osc-record` (and `us-osc-clocked`); the clock, the resampler and the note-on
-bytes are the engine types'.
+Each feature enables the internal `us-osc-record` (and `us-osc-clocked`); the resampler and the note-on bytes are the
+engine types'. They play as synths (design D10): the generator always runs at the record's reference rate, and the
+slot pitch × 256 over that rate is the generator's pitch `r`.
 
 - **The record** is a sample-section entry the slot names by its raw `o::SAMPLE` index (structural, 1-based): `"ER"`,
-  version 1, kind (= type/2 − 4), flags (Pure's build, comb), skip, frames, the kind's body, then the comb block. The
+  version 2, kind (= type/2 − 4), flags (Pure's build, comb), skip, frames, reference rate (`f32` Hz), the kind's
+  body, then the comb block. The
   layout is in the module docs and the unified-synth spec ("Record layout"); the converter writes it
   (`xmgen/poes.rs` `encode`). `Chunk::parse` checks every entry a record slot names as a record of the slot's kind
   (exact length, finite floats, frames ≤ 65 536, comb bounds) and every other entry as GSM; an entry named by both is
@@ -746,7 +748,20 @@ bytes are the engine types'.
 - **Frames** come from one deterministic recurrence from the record's entry state: f32 stores truncate toward zero,
   the rest is f64, and Pure's sums with decimal constants are exact (Dekker products, `mul_chop`/`add_chop`). Theta's
   tables (sine over 3.1427, saw, square, last entry 0) and Pure's (sine and cosine over π, the full saw) are built
-  once. XM frame f is call frame f + skip; frames outside the call are silent. Output: the 8-bit value / 128.
+  once. XM frame f is call frame f + skip; frames outside the call are silent. Output: the value clamped to the 8-bit
+  range, unrounded, / 128 (`Rec::value`; at `r` = 1 its 8-bit store, `Rec::byte`, is the original's frame).
+- **Time follow** (shape 1, `shape::REC_TIME_FOLLOW`, 0–1): with `r` the slot pitch over the reference rate, the run
+  advances `r^q` call frames per reference-rate frame (`osc::record_clock`) and the generator's pitch is `r^(1−q)`.
+  At 1 (the converter's) the pitch is exactly 1: the original's sample at the note's speed (steps, sweeps, loop turns
+  follow), unrounded, through the clocked resampler. At 0 a fixed time base: only the oscillators move.
+- **Pitch** (the generator's, `r^(1−q)`) multiplies only the oscillators' phase steps: the phrase voice's oscillators,
+  the pad's partials (the closed form reads at a position advancing by it), the chirp's `1/v`, the stack's partials,
+  the sine mix's phase, the noise burst's table read. Steps, gates, slides, cutoff rises, LFOs, vibratos, gains and
+  combs keep their timing; the noise generators draw once per call frame.
+- **Key follow** (shape 0, `shape::REC_KEY_FOLLOW`, 0–1, modulatable): the filters run at time scale `s = r^p`
+  (`Pitch::new`): `den / s²` (resonance `s` times higher; never below `min(den, g/2)`, so the loop stays stable),
+  the velocity's per-frame loss times `s`, a differentiator's factor `/ s`, Pure's added velocity `/ s`; as the
+  original's resampled sample did at `p` = 1. The pad's vibrato filter does not follow. The converter writes 1.
   - *Phrase voice:* three table oscillators and LCG noise, a leaky integrator, a gate per step, Theta's six-mode
     filter or Pure's four modes, a cutoff from base + LFO + rise, 16 steps with slides.
   - *Additive pad* (Theta): accumulated or closed-form phases, sine or filtered-noise vibrato, a post filter.
@@ -759,14 +774,18 @@ bytes are the engine types'.
   - *Comb stage* (Pure): the original's in-place feedback combs as live delay lines `y = f32(x + g·y[−D])`, the `pre`
     round first; no fold of the tail. The backward byte keeps the lines running (a loop re-entry); any other note-on
     and a reset clear them. A comb record never runs backward.
-- **The checkpoint ring** (per voice, from the pool): 64 snapshots of the generator state, one per 1024 call frames,
-  written while it plays forward (a watermark; only a reset clears it), two 1024-frame blocks of 8-bit frames, the
-  state at the last forward note-on off the grid (a loop start), and the comb lines (Σ delays floats). A backward
-  pass serves its block and fills the block below in the other buffer, paced over the frames left; a turn finds its
-  block filled by the forward pass, a seek replays from the nearest snapshot. Backward ≡ reversed forward and seek ≡
-  replay hold exactly.
-- Against the executables: all 23 of Theta's samples and all 31 of Pure's generators before their combs bit-exact
-  (`cargo test -p synth-convert --lib poes`). Budget and pool numbers: design D4 of the change (`render --features
+- **The run** (per voice, from the pool): 64 snapshots of the generator state, one per 1024 call frames, written as it
+  plays (a watermark; only a reset clears it), the state at the last note-on's frame (a loop start), and the comb
+  lines (Σ delays floats), and two blocks of 1024 output values. The backward byte plays a record without a comb
+  backward: a forward run writes its values into the blocks, so a ping-pong turn reads them reversed and replays
+  nothing; going down, the next lower block fills ahead from its snapshot, two steps per frame (`next_back`). A comb
+  record plays forward (the byte keeps its lines). At pitch 1 (time follow 1) the run reads a cache of its
+  generator's values before the comb (`frames` floats, filled once as runs first reach them: `pre`, `next_cached`),
+  so notes, turns and backward passes cost a read; the comb runs live on them. A seek at another pitch replays at
+  the note's pitch (`start(.., r)`) from the nearest snapshot. A snapshot's time state is pitch-independent, its
+  phases are the pitch it ran at, so seek ≡ replay holds exactly at one pitch.
+- Against the executables at `r` = 1: all 23 of Theta's samples and all 31 of Pure's generators before their combs
+  bit-exact after the 8-bit store (`cargo test -p synth-convert --lib poes`). Budget and pool numbers: design D4 of the change (`render --features
   std,probe` prints the replay bursts).
 
 ### Decimation stage (points and PAD)
@@ -1458,18 +1477,23 @@ the default packs them (below).
 plays one note hard left and hard right (one side detuned by `E11`), then 1–2 quieter echo taps on other channels
 panned in turn (Jizz +3/+6 rows, Stash song 1 +1/+2, BLUISH +2/+4), and Jizz doubles its hi-hat left and right.
 `compact::layers` drops a trigger repeating a kept one (same instrument, sample, note, offset; another channel) at the
-same frame, or later while the kept one sounds (≤ 2.5 s) at a lower first-tick volume; the kept one takes the
+same frame, or later while the kept one sounds (≤ 2.5 s) at any level (a tap at the first-tick volume ratio; a louder
+delayed double, as Quad's, too; both fading in from silence: their loudest ticks' ratio); the kept one takes the
 same-frame copies' level, per side: copies at its own pitch add as amplitudes, detuned ones (`E11`) as powers (a hard
-pair: centred, ×√2; its post gain can pass 1, encoded through the EQ 3band law: `post_value`). `compact::pack` then puts a record's
+pair: centred, ×√2; its post gain can pass 1, encoded through the EQ 3band law: `post_value`). `compact::trim_silent` ends a note at its last heard
+tick when it is silent from there (Theta's pad chords fade to volume 0 and hold). `compact::pack` then puts a record's
 triggers on the first track they overlap nowhere whose pitch range stays within one track's reach (94 semitones),
 whatever the channel and ratio; the class is the most frequent one moved into reach (the transpose and bend carry
 the rest; the chain's echo, comb and doubler times stay the class's). Stored samples pack per (instrument, sample)
-the same way. What the dropped layers did comes back as effects on their tracks, no extra tracks
+the same way. What the dropped layers did comes back as effects on their tracks (the reverb on one shared bus)
 (`compact::ambience`, when at least half of a track's triggers had layers): after the post gain, a two-tap stereo
 tempo delay without feedback at the most common tap pattern (first left tap, first right tap; Jizz 298/596 ms on
 opposite sides) at the taps' RMS level, and on phrase tracks a small freeverb (`compact::REVERB`: room 0.3, 12 % wet,
 150 Hz–7 kHz); the track volume keeps the dry level, and the song tempo reaches the longest tap. The freeverb answers
-`quiet_after` (core sleep span + pre-delay), so these tracks still sleep. `--dry` leaves the effects out;
+`quiet_after` (core sleep span + pre-delay), so these tracks still sleep. When two or more tracks end in that reverb
+(`compact::share_reverb`, every XM conversion), it moves to one shared bus before the master: the same freeverb fully
+wet, receiving each such track at 12 %, the master taking the track at 88 % (Freeverb is linear: the same mix up to
+rounding; Theta 28 reverbs → 1). `--dry` leaves the effects out;
 `--keep-layers --split-pitches --exact-chain` gives the layered layout byte for byte (the parity tool uses it).
 
 **Slim chain (default; change slim-cauldron-chain).** The band-limiting low-pass keeps one SVF stage
@@ -1572,9 +1596,10 @@ mini-cauldron patch data, a generator map (`xmgen`, told apart by `"format": "xm
   (`xmgen/poes.rs`, change add-poespack-softsynth) play on the [record types](#record-types-us-osc-phrase-voice--us-osc-noise-burst):
   `encode` writes the map's record (errors name the field path), `Engine::record` hands it to the v3 patch, which
   re-encodes once: the type, the chunk's own entries and text, the record appended and named by slot 1's sample index.
-  A comb record is not seekable (its backward runs play forward) and its later runs of one trigger carry the backward
-  byte, which keeps its delay lines running. Theta −0.03 dB, Pure +0.12 dB, bands within 0.85 dB of the OpenMPT
-  renders (`plain-xm.ts`).
+  The reference rate is the playback rate a sample's triggers hold longest (`reference_rates`, 0.01 Hz bins), the
+  header's; the slots get key follow 1 and time follow 1, and every trigger's path is timed at its own rate (as the
+  original). A record without a comb is seekable (a backward pass is a backward note); a comb record's later runs of
+  one trigger carry the backward byte, which keeps its delay lines running. The songs differ from the OpenMPT renders by design (`plain-xm.ts` reports them).
 - **openmpt's mix** (`xm::Mix`): the parity reference mixes a "FastTracker v2.00" XM whose song name holds a NUL or
   whose sample names are not FT2's (NUL-padded, or not the length the reserved byte gives) as "ModPlug Tracker
   1.0–1.16" (`MixLevels::Original`). That is a linear pan law (played as equal-power pan `p²/g²` with volume ×

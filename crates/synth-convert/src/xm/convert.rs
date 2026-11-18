@@ -48,10 +48,16 @@ pub trait Source {
     fn v3_type(&self, _key: usize) -> Option<usize> {
         None
     }
-    /// The record the key's v3 type plays (change add-poespack-softsynth, design D6): appended to the chunk's sample
-    /// section after the migration, slot 1's raw sample index naming it.
-    fn record(&self, _key: usize) -> Option<Vec<u8>> {
+    /// The record the key's v3 type plays at reference rate `rate` (Hz; change add-poespack-softsynth, design D6,
+    /// D10): appended to the chunk's sample section after the migration, slot 1's raw sample index naming it.
+    fn record(&self, _key: usize, _rate: f64) -> Option<Vec<u8>> {
         None
+    }
+    /// The key's record carries a reference rate (design D10, D14 of add-poespack-softsynth): the rate its sample
+    /// plays longest in the song, the pitch 1 of a fixed time base; its runs are timed at their own rates (time
+    /// follow 1, the converter's).
+    fn reference_rate(&self, _key: usize) -> bool {
+        false
     }
     /// The XM volume and pan go after the key's effect chain, on a post EQ (the cauldron's echo, comb and doubler hear
     /// the sample before them); `false`: on the voice, as for a stored sample (one lane each, no post device; change
@@ -59,6 +65,27 @@ pub trait Source {
     fn post_levels(&self) -> bool {
         true
     }
+}
+
+/// Per reference-rate key ([`Source::reference_rate`]): the playback rate (Hz) its triggers' ticks hold longest, in
+/// 0.01 Hz bins (the lower bin on a tie).
+pub fn reference_rates<S: Source>(src: &S, r: &crate::xm::replay::Replay, ids: &[Vec<Option<(usize, usize)>>]) -> BTreeMap<usize, f64> {
+    let mut held: BTreeMap<(usize, i64), u64> = BTreeMap::new();
+    for t in &r.triggers {
+        let Some((key, _)) = ids[t.instrument][t.sample] else { continue };
+        if src.reference_rate(key) {
+            for tk in &t.ticks {
+                *held.entry((key, (tk.freq * 100.0).round() as i64)).or_default() += tk.frames as u64;
+            }
+        }
+    }
+    let mut refs: BTreeMap<usize, (f64, u64)> = BTreeMap::new();
+    for (&(key, f), &n) in &held {
+        if refs.get(&key).is_none_or(|&(_, m)| n > m) {
+            refs.insert(key, (f as f64 / 100.0, n));
+        }
+    }
+    refs.into_iter().map(|(k, (f, _))| (k, f)).collect()
 }
 
 pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<Converted, String> {
@@ -75,6 +102,7 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
     let dec = |key: usize| src.decimation(key);
     let sample = |t: &crate::xm::replay::Trigger| &xm.instruments[t.instrument].samples[t.sample];
     let loop_of = |s: &crate::xm::Sample| Loop { len: s.data.len() as u32, start: s.loop_start, length: s.loop_len, kind: s.loop_kind };
+    let refs = reference_rates(src, &r, &ids);
     // every trigger's path (phrases: in phrase frames; stored samples: only its end matters)
     let paths: Vec<Path> = r
         .triggers
@@ -121,6 +149,8 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
         }
         (crate::xm::replay::Replay { triggers: trig, length: r.length }, ps, ab)
     };
+    // a note silent to its end (volume 0, or a held ping-pong's 0 Hz) frees its track at its last heard tick
+    let (r, paths) = if opts.keep_layers { (r, paths) } else { compact::trim_silent(r, paths) };
     let span = |i: usize| (r.triggers[i].frame as f64, paths[i].end);
     let plans = if opts.split_pitches { group(&r, &ids, dec, span) } else { compact::pack(&r, &ids, dec, span) };
     let is_stored = |t: &crate::xm::replay::Trigger| ids[t.instrument][t.sample].is_none() && !sample(t).data.is_empty();
@@ -304,7 +334,7 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
         idle_clips += idle.len();
         let base = song.devices.len();
         if let Some(t) = src.v3_type(plan.record) {
-            v3_types.push((base, t, src.record(plan.record)));
+            v3_types.push((base, t, src.record(plan.record, refs.get(&plan.record).copied().unwrap_or(crate::cauldron::R))));
         }
         song.devices.extend(devs);
         let devices = (base..song.devices.len()).collect();
@@ -352,6 +382,12 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
     let n = song.tracks.len();
     song.tracks.push(Trk { volume: 1.0, receives: (0..n).map(|t| (t, 0, 1.0)).collect(), devices: vec![], lane: song.lanes.len(), autos: vec![] });
     song.lanes.push(vec![]);
+    // one reverb bus for the tracks that carry the ambience reverb
+    let shared = compact::share_reverb(&mut song).map(|map| {
+        for v in &mut v3_types {
+            v.0 = map[v.0].expect("an instrument stays");
+        }
+    });
     song.length = length;
     if !v3_types.is_empty() {
         // the stand-in's fields and byte lanes migrate verbatim: only the type is left to set
@@ -375,8 +411,13 @@ pub fn convert<S: Source>(src: &S, xm: &Xm, rate: i32, opts: Options) -> Result<
         let t = &r.triggers[i];
         src.track_name(key, class, &xm.instruments[t.instrument], t.instrument, t.sample)
     };
-    let names = number_names(plans.iter().map(|t| name(Some(t.record), t.triggers[0], t.class)).chain(stored.iter().map(|(_, trig)| name(None, trig[0], 0))).collect());
+    let mut names = number_names(plans.iter().map(|t| name(Some(t.record), t.triggers[0], t.class)).chain(stored.iter().map(|(_, trig)| name(None, trig[0], 0))).collect());
+    let mut records: Vec<Option<usize>> = plans.iter().map(|t| Some(t.record)).chain(stored.iter().map(|_| None)).collect();
+    if shared.is_some() {
+        names.push("Reverb (shared)".into());
+        records.push(None);
+    }
     Ok(Converted { song, lead: lead as usize, warnings, pingpong, muted, tracks: (plans.len(), stored.len()), dropped, idle_clips,
         ambience: (plan_amb.iter().chain(&stored_amb).filter(|a| a.echo.is_some()).count(), plan_amb.iter().chain(&stored_amb).filter(|a| a.reverb).count()),
-        records: plans.iter().map(|t| Some(t.record)).chain(stored.iter().map(|_| None)).collect(), names })
+        records, names })
 }

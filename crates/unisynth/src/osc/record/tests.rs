@@ -1,5 +1,8 @@
 use super::*;
 
+/// The reference rate of the test records (Hz): note 60's slot pitch × 256, so note 60 plays them at pitch 1.
+pub(crate) const RATE: f32 = 66_976.145;
+
 /// A record writer for tests (the converter has its own, `synth-convert` `xmgen/poes.rs`).
 #[derive(Default)]
 pub(crate) struct W(pub Vec<u8>);
@@ -7,7 +10,7 @@ pub(crate) struct W(pub Vec<u8>);
 impl W {
     pub fn head(kind: u8, b: bool, comb: bool, skip: i32, frames: u32) -> W {
         let mut w = W(b"ER".to_vec());
-        w.u8(VERSION).u8(kind).u8(b as u8 | (comb as u8) << 1).u32(skip as u32).u32(frames);
+        w.u8(VERSION).u8(kind).u8(b as u8 | (comb as u8) << 1).u32(skip as u32).u32(frames).f32(RATE);
         w
     }
     pub fn u8(&mut self, v: u8) -> &mut Self {
@@ -125,14 +128,19 @@ fn mixr() -> Vec<u8> {
     w.0
 }
 
-/// Runs a record from its entry state: the 8-bit frames (`byte` of each generator value, combs included).
-pub(crate) fn run(r: &Rec, n: usize) -> Vec<i8> {
+/// Runs a record from its entry state at pitch `p`: the values (combs included, unrounded).
+pub(crate) fn run_at(r: &Rec, n: usize, p: impl Into<Pitch> + Copy) -> Vec<f32> {
     let mut aux = vec![0.0f32; AUX_LEN];
     r.aux(&mut aux);
     let mut g = r.entry();
     let mut lines = vec![0.0f32; r.lines()];
     let mut comb = CombRun { lines: &mut lines, pos: 0 };
-    (0..n).map(|_| r.frame(&mut g, &mut comb, &aux)).collect()
+    (0..n).map(|_| r.frame(&mut g, &mut comb, &aux, p)).collect()
+}
+
+/// The original's 8-bit frames: the values at pitch 1, stored (`byte`).
+pub(crate) fn run(r: &Rec, n: usize) -> Vec<i8> {
+    run_at(r, n, 1.0).into_iter().map(|v| r.byte(v)).collect()
 }
 
 #[test]
@@ -184,18 +192,18 @@ fn stores_truncate_toward_zero_and_exact_sums_chop_the_exact_value() {
 fn filters_take_one_hand_computed_step() {
     // Theta mode 0: x = in − 14·out; p = x / (2^(c/25) + 3); w = res/255·vel; vel = p + w; out += vel
     let mut f = Flt { out: 1.0, vel: 0.5, prev: 0.0 };
-    filter_a(&mut f, 0, 2.0, 10.0, 25.0);
+    filter_a(&mut f, 0, 2.0, 10.0, 25.0, 1.0);
     let v = (10.0 - 14.0) / (2.0 + 3.0) + 2.0 / 255.0 * 0.5;
     assert_eq!((f.vel, f.out), (f32t(v), f32t(v + 1.0)));
     // Theta mode 4: differentiator before the loop, output stored mid-way
     let mut f = Flt { out: 1.0, vel: 0.5, prev: 4.0 };
-    filter_a(&mut f, 4, 2.0, 10.0, 1.0);
+    filter_a(&mut f, 4, 2.0, 10.0, 1.0, 1.0);
     let x = -((6.0 + 1.0) * 2.0);
     let v = x / (2.0 + -0.6) + 0.5 / 2.0;
     assert_eq!((f.vel, f.out, f.prev), (f32t(v), f32t(v + 7.0), 10.0));
     // Pure mode 5: differentiator, then the velocity added twice
     let mut f = Flt { out: 1.0, vel: 0.5, prev: 4.0 };
-    filter_b(&mut f, 5, 2.0, 10.0, 1.0);
+    filter_b(&mut f, 5, 2.0, 10.0, 1.0, 1.0);
     let s = (6.0 - 2.0) / (2.0 + -0.6) + 0.25;
     assert_eq!((f.vel, f.out), (f32t(s), f32t(f32t(s) as f64 + f32t(s + 1.0) as f64)));
 }
@@ -231,19 +239,21 @@ fn bad_records_are_errors() {
     };
     assert!(Rec::parse(&good, kind::PAD).is_err(), "wrong kind");
     assert!(bad(&|b| b[0] = b'G'), "magic");
-    assert!(bad(&|b| b[2] = 2), "version");
+    assert!(bad(&|b| b[2] = 1), "version 1");
     assert!(bad(&|b| b.push(0)), "long");
     assert!(bad(&|b| {
         b.pop();
     }), "short");
     assert!(bad(&|b| b[4] |= 4), "unknown flag");
     assert!(bad(&|b| b[9..13].copy_from_slice(&65_537u32.to_le_bytes())), "frames");
-    assert!(bad(&|b| b[14..16].copy_from_slice(&[9, 9])), "mode / integrator");
-    let res = 13 + 3 + 3 + 1 + 4 + 2 + 4;
+    assert!(bad(&|b| b[13..17].copy_from_slice(&0.5f32.to_bits().to_le_bytes())), "rate below 1 Hz");
+    assert!(bad(&|b| b[13..17].copy_from_slice(&f32::INFINITY.to_bits().to_le_bytes())), "rate");
+    assert!(bad(&|b| b[17..19].copy_from_slice(&[9, 9])), "mode / integrator");
+    let res = 17 + 3 + 3 + 1 + 4 + 2 + 4;
     assert!(bad(&|b| b[res..res + 4].copy_from_slice(&f32::NAN.to_bits().to_le_bytes())), "non-finite");
     assert!(bad(&|b| b[res + 44 + 20] = 101), "gate above 100 %");
     // a Theta record may not name Pure's cosine
-    assert!(bad(&|b| b[16] = tab::COS));
+    assert!(bad(&|b| b[20] = tab::COS));
     // comb bounds
     let comb = |d: &[u32], pre: u8| -> bool {
         let mut b = stack(500, false);
@@ -272,7 +282,7 @@ fn the_comb_stage_is_the_originals_in_place_comb_without_the_fold() {
     let mut aux = vec![0.0f32; AUX_LEN];
     r.aux(&mut aux);
     let mut g = r.entry();
-    let x: Vec<f32> = (0..r.frames).map(|_| r.step(&mut g, &aux)).collect();
+    let x: Vec<f32> = (0..r.frames).map(|_| r.step(&mut g, &aux, 1.0)).collect();
     // offline: every pass in place over the buffer, ascending
     let mut buf = x.clone();
     for k in 0..c.passes() {
@@ -332,14 +342,14 @@ fn a_stack_runs_frame_by_frame_what_the_original_ran_partial_by_partial() {
                     }
                 }
                 let x = f32t(aux[(ti(phase as f64) & 0x3ff) as usize] as f64 * gain as f64);
-                filter_b(&mut f, 0, t.res, x, t.cutoff);
+                filter_b(&mut f, 0, t.res, x, t.cutoff, 1.0);
                 phase = stack_phase(t, sine, n as f64, (n as f64 / t.vib_n as f64 + 1.0) * t.vib_mul as f64, pos, phase);
                 buf[pos as usize] = f32t(buf[pos as usize] as f64 + f.out as f64);
             }
         }
     }
     let mut g = r.entry();
-    let live: Vec<f32> = (0..r.frames).map(|_| r.step(&mut g, &aux)).collect();
+    let live: Vec<f32> = (0..r.frames).map(|_| r.step(&mut g, &aux, 1.0)).collect();
     assert_eq!(live, buf);
 }
 
@@ -356,7 +366,7 @@ fn the_formula_rebuilds_its_cycle() {
 
 #[test]
 fn a_phrase_body_is_155_bytes() {
-    assert_eq!(phrase(false, 4, 300).len(), 13 + 155);
+    assert_eq!(phrase(false, 4, 300).len(), 17 + 155);
 }
 
 /// A run over owned pool stand-ins.
@@ -364,32 +374,37 @@ fn with_run<R>(bytes: &[u8], kind: u8, f: impl FnOnce(&mut RecRun) -> R) -> R {
     let r = Rec::parse(bytes, kind).unwrap();
     let mut aux = vec![0.0f32; AUX_LEN];
     r.aux(&mut aux);
-    let (s, b, l) = run_need(&r);
-    let (mut snaps, mut buf, mut lines) = (vec![Gen::default(); s], vec![0i8; b], vec![0.0f32; l]);
-    let mut run = RecRun::new(r, &aux, &mut snaps, &mut buf, &mut lines);
+    let (s, l) = run_need(&r);
+    let (mut snaps, mut lines) = (vec![Gen::default(); s], vec![0.0f32; l]);
+    let mut run = RecRun::new(r, &aux, &mut snaps, &mut lines);
     f(&mut run)
 }
 
-/// The XM frames of a record from frame 0 (call frame = XM frame + skip), output scale.
-fn xm_frames(bytes: &[u8], kind: u8, n: usize) -> Vec<f32> {
+/// The XM frames of a record from frame 0 at pitch `p` (call frame = XM frame + skip), output scale.
+fn xm_frames(bytes: &[u8], kind: u8, n: usize, p: f64) -> Vec<f32> {
     let r = Rec::parse(bytes, kind).unwrap();
-    let all = run(&r, r.frames as usize);
+    let all = run_at(&r, r.frames as usize, p);
     (0..n)
         .map(|i| {
             let c = i as i64 + r.skip as i64;
-            if (0..r.frames as i64).contains(&c) { all[c as usize] as f32 / 128.0 } else { 0.0 }
+            if (0..r.frames as i64).contains(&c) { r.value(all[c as usize]) } else { 0.0 }
         })
         .collect()
 }
 
 #[test]
-fn a_run_plays_the_frames_from_the_xm_window() {
+fn a_run_plays_the_frames_from_the_xm_window_unrounded() {
     let bytes = phrase(false, 4, 1500);
-    let want = xm_frames(&bytes, kind::PHRASE, 6100);
+    let want = xm_frames(&bytes, kind::PHRASE, 6100, 1.0);
+    let r = Rec::parse(&bytes, kind::PHRASE).unwrap();
+    let bytes8 = run(&r, 6100);
     with_run(&bytes, kind::PHRASE, |run| {
-        assert_eq!(run.start(0, false), 3, "the window starts 3 frames into the call");
-        let got: Vec<f32> = (0..6100).map(|_| run.next()).collect();
+        assert_eq!(run.start(0, false, 1.0), 0, "pitch 1: the cache, nothing replayed at the note-on");
+        let got: Vec<f32> = (0..6100).map(|_| run.next(1.0)).collect();
         assert_eq!(got, want);
+        // the original's 8-bit store of each value is its byte; the run does not round
+        assert!(got.iter().zip(&bytes8[3..]).all(|(&v, &b)| r.byte(v * 128.0) == b));
+        assert!(got.iter().any(|&v| v * 128.0 != (v * 128.0).trunc()));
         assert_eq!(run.snapshots(), 6, "a snapshot every 1024 call frames");
         run.reset();
         assert_eq!(run.snapshots(), 0, "a reset clears the watermark");
@@ -397,61 +412,119 @@ fn a_run_plays_the_frames_from_the_xm_window() {
 }
 
 #[test]
-fn a_seek_equals_the_run_from_frame_0() {
+fn values_clamp_to_the_8_bit_range_unrounded() {
+    let pb = pad(10);
+    let r = Rec::parse(&pb, kind::PAD).unwrap();
+    assert_eq!((r.value(300.0), r.value(-300.0), r.value(1.5)), (127.0 / 128.0, -1.0, 1.5 / 128.0));
+}
+
+#[test]
+fn a_seek_equals_the_run_from_frame_0_at_one_pitch() {
     let bytes = phrase(true, 4, 1500);
-    let want = xm_frames(&bytes, kind::PHRASE, 6000);
-    for start in (0..6000).step_by(1000).chain([1023 - 3, 1024 - 3, 5990]) {
-        with_run(&bytes, kind::PHRASE, |run| {
-            run.start(start as i64, false);
-            let got: Vec<f32> = (0..50).map(|_| run.next()).collect();
-            let n = 50.min(6000 - start);
-            assert_eq!(&got[..n], &want[start..start + n], "from {start}");
-        });
+    for p in [1.0, 1.5] {
+        let want = xm_frames(&bytes, kind::PHRASE, 6000, p);
+        for start in (0..6000).step_by(1000).chain([1023 - 3, 1024 - 3, 5990]) {
+            with_run(&bytes, kind::PHRASE, |run| {
+                run.start(start as i64, false, p);
+                let got: Vec<f32> = (0..50).map(|_| run.next(p)).collect();
+                let n = 50.min(6000 - start);
+                assert_eq!(&got[..n], &want[start..start + n], "from {start} at {p}");
+            });
+        }
     }
 }
 
 #[test]
-fn a_backward_pass_is_the_forward_run_reversed_and_a_turn_replays_nothing() {
-    for (bytes, k) in [(phrase(false, 4, 1500), kind::PHRASE), (pad(5000), kind::PAD)] {
-        let n = 4990;
-        let want = xm_frames(&bytes, k, n + 1);
-        with_run(&bytes, k, |run| {
-            run.start(0, false);
-            for _ in 0..=n {
-                run.next();
-            }
-            // the turn at the loop end: an off and an on at one frame, capacity 1, the same voice
-            assert_eq!(run.start(n as i64, true), 0);
-            let mut worst = 0;
-            let got: Vec<f32> = (0..=n + 2)
-                .map(|_| {
-                    let s = run.steps;
-                    let y = run.next();
-                    worst = worst.max(run.steps - s);
-                    y
-                })
-                .collect();
-            let rev: Vec<f32> = (0..=n).rev().map(|i| want[i]).chain([want[0], want[0]]).collect();
-            assert_eq!(got, rev, "kind {k}");
-            assert!(worst <= 8, "kind {k}: {worst} steps in one frame");
-            // turning forward again at frame 0 (the loop start): no replay either
-            assert_eq!(run.start(0, false), 0);
-            let fw: Vec<f32> = (0..3000).map(|_| run.next()).collect();
-            assert_eq!(fw, want[..3000], "kind {k} forward after the turn");
-        });
-    }
-}
-
-#[test]
-fn a_backward_note_on_without_a_forward_pass_replays_its_block() {
+fn a_ping_pong_turn_plays_the_forward_frames_reversed() {
+    // design D13: forward 0..3700, then backward from 3699 to 0 (the turn on the written blocks, the lower blocks
+    // filled ahead), at pitch 1.5: exactly the forward values reversed, a few steps per frame at most
     let bytes = phrase(false, 4, 1500);
-    let want = xm_frames(&bytes, kind::PHRASE, 4000);
+    let p = 1.5;
+    let want = xm_frames(&bytes, kind::PHRASE, 3700, p);
     with_run(&bytes, kind::PHRASE, |run| {
-        run.start(3500, true);
-        let got: Vec<f32> = (0..=3500).map(|_| run.next()).collect();
-        let rev: Vec<f32> = (0..=3500).rev().map(|i| want[i]).collect();
+        run.start(0, false, p);
+        let fwd: Vec<f32> = (0..3700).map(|_| run.next(p)).collect();
+        assert_eq!(fwd, want);
+        let skip = run.rec.skip as i64;
+        assert_eq!(run.start(3699, true, p), 0, "the turn replays nothing");
+        let mut worst = 0;
+        let back: Vec<f32> = (0..3700)
+            .map(|_| {
+                let s = run.steps;
+                let v = run.next(p);
+                worst = worst.max(run.steps - s);
+                v
+            })
+            .collect();
+        let mut rev = want.clone();
+        rev.reverse();
+        assert_eq!(back[..3700 - skip as usize], rev[..3700 - skip as usize]);
+        assert!(worst <= 3, "at most {worst} steps per frame");
+        // and forward again from the loop start: the run from frame 0's values
+        run.start(500, false, p);
+        let again: Vec<f32> = (0..300).map(|_| run.next(p)).collect();
+        assert_eq!(again, want[500..800]);
+    });
+}
+
+#[test]
+fn a_backward_start_without_a_forward_pass_reverses_the_run() {
+    let bytes = phrase(false, 4, 1500);
+    let want = xm_frames(&bytes, kind::PHRASE, 4000, 1.0);
+    with_run(&bytes, kind::PHRASE, |run| {
+        run.start(3500, true, 1.0);
+        let got: Vec<f32> = (0..400).map(|_| run.next(1.0)).collect();
+        let mut rev = want[3101..=3500].to_vec();
+        rev.reverse();
         assert_eq!(got, rev);
     });
+}
+
+#[test]
+fn the_pitch_scales_the_oscillators_and_keeps_the_timing() {
+    // the chirp: twice the phase steps, twice the zero crossings; the gain decay is the same
+    let cb = chirp(false);
+    let r = Rec::parse(&cb, kind::CHIRP).unwrap();
+    let cross = |y: &[f32]| y.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f64;
+    let (a, b) = (run_at(&r, 3000, 1.0), run_at(&r, 3000, 2.0));
+    let ratio = cross(&b) / cross(&a);
+    assert!((1.8..2.2).contains(&ratio), "{ratio}");
+    let peak = |y: &[f32]| y.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!((peak(&a[2000..]) - peak(&b[2000..])).abs() <= 1.0 + 0.05 * peak(&a[2000..]));
+    // the phrase: the gates close at the same frames at every pitch (silence after the 60 % gate of step 1 holds
+    // long enough that the filter rings out the same way)
+    let pb = phrase(false, 4, 1500);
+    let r = Rec::parse(&pb, kind::PHRASE).unwrap();
+    for p in [0.5, 1.0, 2.0] {
+        let y = run_at(&r, 6000, p);
+        let e = |s: usize| y[s..s + 100].iter().map(|v| v * v).sum::<f32>();
+        assert!(e(800) > e(1400) * 10.0, "{p}: the gate of step 1 closes at 900");
+        assert!(y[r.frames as usize - 10..].len() == 10);
+    }
+    // every kind: another pitch, other values, the same length
+    for (bytes, k) in [(stack(500, true), kind::STACK), (mixr(), kind::MIX), (burst(), kind::BURST)] {
+        let r = Rec::parse(&bytes, k).unwrap();
+        let (a, b) = (run_at(&r, r.frames as usize + 10, 1.0), run_at(&r, r.frames as usize + 10, 1.26));
+        assert_ne!(a, b, "kind {k}");
+        assert!(b[r.frames as usize..].iter().all(|&v| v == 0.0));
+    }
+    // the pad (its test filter passes almost nothing): the partials' phases run r times as fast, the vibrato noise
+    // the same
+    let pb = pad(500);
+    let r = Rec::parse(&pb, kind::PAD).unwrap();
+    let phases = |p: f64| {
+        let mut g = r.entry();
+        (0..400).for_each(|_| {
+            r.step(&mut g, &[], p);
+        });
+        g.parts
+    };
+    let (a, b) = (phases(1.0), phases(2.0));
+    for k in 0..3 {
+        assert_eq!(a[k].rng, b[k].rng);
+        let ratio = (b[k].phase - 7.5 * k as f32) / (a[k].phase - 7.5 * k as f32);
+        assert!((ratio - 2.0).abs() < 1e-3, "partial {k}: {ratio}");
+    }
 }
 
 #[test]
@@ -460,12 +533,12 @@ fn comb_lines_keep_running_on_the_backward_byte_and_clear_otherwise() {
     with_run(&bytes, kind::STACK, |run| {
         let skip = run.rec.skip as i64;
         let first = |run: &mut RecRun, back: bool| {
-            run.start(-skip + 100, back);
-            (0..300).map(|_| run.next()).collect::<Vec<f32>>()
+            run.start(-skip + 100, back, 1.0);
+            (0..300).map(|_| run.next(1.0)).collect::<Vec<f32>>()
         };
-        run.start(0, false);
+        run.start(0, false, 1.0);
         for _ in 0..(500 - skip) {
-            run.next();
+            run.next(1.0);
         }
         let kept = first(run, true);
         let fresh = first(run, false);
@@ -476,11 +549,11 @@ fn comb_lines_keep_running_on_the_backward_byte_and_clear_otherwise() {
         r.aux(&mut aux);
         let mut g = r.entry();
         for _ in 0..100 {
-            r.step(&mut g, &aux);
+            r.step(&mut g, &aux, 1.0);
         }
         let mut lines = vec![0.0f32; r.lines()];
         let mut comb = CombRun { lines: &mut lines, pos: 0 };
-        let want: Vec<f32> = (0..300).map(|_| r.frame(&mut g, &mut comb, &aux) as f32 / 128.0).collect();
+        let want: Vec<f32> = (0..300).map(|_| r.value(r.frame(&mut g, &mut comb, &aux, 1.0))).collect();
         assert_eq!(fresh, want);
     });
 }
@@ -499,53 +572,89 @@ fn the_synthetic_phrases_move() {
 
 #[test]
 fn a_loop_re_entry_replays_once() {
+    // another pitch than 1 (the live run; pitch 1 is the cache's)
     let bytes = stack(5000, true);
     with_run(&bytes, kind::STACK, |run| {
         let skip = run.rec.skip as i64;
-        run.start(0, false);
+        run.start(0, false, 1.5);
         let mut first = vec![];
-        for pass in 0..3 {
+        for _ in 0..3 {
             for _ in 0..1500 {
-                run.next();
+                run.next(1.5);
             }
-            let n = run.start(-skip + 2100, true);
-            first.push(n);
-            let _ = pass;
+            first.push(run.start(-skip + 2100, true, 1.5));
         }
         assert!(first[0] > 0 && first[1] == 0 && first[2] == 0, "{first:?}");
     });
 }
 
 #[test]
-fn ping_pong_loops_stay_paced() {
-    let bytes = pad(50_000);
-    let mut s = 12345u32;
-    let mut rnd = |n: u32| {
-        s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
-        (s >> 8) % n
+fn at_pitch_1_each_frame_is_computed_once() {
+    // design D15: a forward pass, a backward pass and a re-entry, then a fresh note from 0: the generator steps once
+    // per call frame reached, and every pass gives the run's values
+    let bytes = phrase(false, 4, 1500);
+    let want = xm_frames(&bytes, kind::PHRASE, 4000, 1.0);
+    with_run(&bytes, kind::PHRASE, |run| {
+        let skip = run.rec.skip as u64;
+        run.start(0, false, 1.0);
+        let fwd: Vec<f32> = (0..4000).map(|_| run.next(1.0)).collect();
+        assert_eq!(fwd, want);
+        assert_eq!(run.steps, 4000 + skip);
+        run.start(3999, true, 1.0);
+        let back: Vec<f32> = (0..2000).map(|_| run.next(1.0)).collect();
+        assert!(back.iter().zip(want[2000..].iter().rev()).all(|(a, b)| a == b));
+        run.start(1000, false, 1.0);
+        let again: Vec<f32> = (0..3000).map(|_| run.next(1.0)).collect();
+        assert_eq!(again, want[1000..]);
+        assert_eq!(run.steps, 4000 + skip, "nothing computed twice");
+        // a seek past the computed frames computes those between once
+        run.start(5000, false, 1.0);
+        run.next(1.0);
+        assert_eq!(run.steps, 5001 + skip);
+        // the comb record's comb runs live on the cached values: the same as a run without the cache
+    });
+    let cb = stack(500, true);
+    let r = Rec::parse(&cb, kind::STACK).unwrap();
+    assert!(r.comb.is_some());
+    let want = xm_frames(&cb, kind::STACK, r.frames as usize, 1.0);
+    with_run(&cb, kind::STACK, |run| {
+        run.start(0, false, 1.0);
+        let got: Vec<f32> = (0..want.len()).map(|_| run.next(1.0)).collect();
+        assert_eq!(got, want);
+    });
+}
+
+#[test]
+fn the_tick_is_the_reference_rate_over_the_song_rate() {
+    with_run(&pad(10), kind::PAD, |run| {
+        run.set_rate(44_100.0);
+        assert_eq!(run.tick, RATE as f64 / 44_100.0);
+    });
+}
+
+#[test]
+fn key_follow_scales_the_filters_time() {
+    assert_eq!(Pitch::new(2.0, 0.0), Pitch { r: 2.0, s: 1.0 });
+    assert_eq!(Pitch::new(2.0, 1.0), Pitch { r: 2.0, s: 2.0 });
+    assert!((Pitch::new(4.0, 0.5).s - 2.0).abs() < 1e-12);
+    // an impulse into each resonant filter: at s = 2 it rings twice as fast and dies in about half the frames
+    let ring = |f: &dyn Fn(&mut Flt, f32, f64), s: f64| {
+        let mut st = Flt::default();
+        (0..4000).map(|i| {
+            f(&mut st, if i == 0 { 100.0 } else { 0.0 }, s);
+            st.out
+        }).collect::<Vec<f32>>()
     };
-    for _ in 0..40 {
-        let l = rnd(40_000) as i64;
-        let e = l + 1 + rnd(9_000) as i64;
-        with_run(&bytes, kind::PAD, |run| {
-            run.start(0, false);
-            for _ in 0..e {
-                run.next();
-            }
-            let mut worst = (0, 0, 0);
-            for pass in 0..6 {
-                let (from, back) = if pass % 2 == 0 { (e, true) } else { (l, false) };
-                let n0 = run.start(from, back);
-                assert!(n0 <= 2, "turn {pass} at {from} (loop {l}..{e}): {n0} steps");
-                for _ in 0..(e - l) {
-                    let s0 = run.steps;
-                    run.next();
-                    if run.steps - s0 > worst.0 {
-                        worst = (run.steps - s0, pass, from);
-                    }
-                }
-            }
-            assert!(worst.0 <= 8, "loop {l}..{e}: {worst:?}");
-        });
+    let cross = |y: &[f32]| y.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f64;
+    let last = |y: &[f32]| y.iter().rposition(|v| v.abs() > 0.5).unwrap_or(0) as f64;
+    let theta = |f: &mut Flt, x: f32, s: f64| filter_a(f, 0, 250.0, x, 100.0, s);
+    let pure = |f: &mut Flt, x: f32, s: f64| filter_b(f, 0, 1.01, x, 4.0, s);
+    for (name, f) in [("theta", &theta as &dyn Fn(&mut Flt, f32, f64)), ("pure", &pure)] {
+        let (a, b) = (ring(f, 1.0), ring(f, 2.0));
+        let (ca, cb) = (cross(&a[..last(&b) as usize]), cross(&b[..last(&b) as usize]));
+        assert!((1.7..2.3).contains(&(cb / ca)), "{name}: crossings {ca} → {cb}");
+        assert!((0.35..0.65).contains(&(last(&b) / last(&a))), "{name}: rings {} → {}", last(&a), last(&b));
+        // far up it stays stable
+        assert!(ring(f, 8.0).iter().all(|v| v.is_finite() && v.abs() < 1e4), "{name}");
     }
 }

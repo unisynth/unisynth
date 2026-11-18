@@ -10,7 +10,8 @@ use super::{class_of, sounds, TrackPlan, MAX_CLASS, MAX_SHIFT, MIN_CLASS, R, SEG
 use crate::xm::replay::Replay;
 use std::collections::BTreeMap;
 
-/// How long (s) after a kept trigger a quieter repeat on another channel still counts as its echo tap.
+/// How long (s) after a kept trigger a repeat on another channel (quieter, or a louder delayed double) still counts as
+/// its echo tap.
 pub const ECHO_WINDOW_S: f64 = 2.5;
 
 /// What `layers` kept and dropped.
@@ -43,13 +44,17 @@ pub struct Tap {
 
 /// Drops the layered triggers of `r` (spec "Layered triggers dropped"): taken in time order, a trigger repeating a
 /// kept one (same instrument, sample, note and offset, another channel) is dropped when it starts in the same frame,
-/// or later, before the kept one's sounding `end` (output frame) and within `ECHO_WINDOW_S`, at a lower first-tick
-/// volume. A kept trigger absorbs its same-frame copies' level (spec "Absorbed layers keep their level"): per side,
+/// or later, before the kept one's sounding `end` (output frame) and within `ECHO_WINDOW_S`, at any level (its tap
+/// gain the first-tick ratio, or the loudest ticks' when the kept one fades in from silence). A kept trigger absorbs its same-frame copies' level (spec "Absorbed layers keep their level"): per side,
 /// the first-tick levels of the copies at its own first-tick frequency add as amplitudes (identical signals), those of
 /// detuned copies as powers; the sum sets its pan (equal-power) and scales its volume, on every tick.
 pub fn layers(r: &mut Replay, end: impl Fn(usize) -> f64, rate: f64) -> Layers {
     let firsts: Vec<(f64, f64, f64)> = r.triggers.iter().map(|t| t.ticks.first().map_or((0.0, 0.5, 0.0), |k| (k.vol, k.pan, k.freq))).collect();
     let first = |i: usize| (firsts[i].0, firsts[i].1);
+    // an echo's level against the kept one's (louder too: a delayed double): first ticks, or their loudest ticks when
+    // the kept one starts silent (fading in)
+    let peaks: Vec<f64> = r.triggers.iter().enumerate().map(|(i, t)| t.ticks.iter().take_while(|k| (k.frame as f64) < end(i)).fold(0.0f64, |m, k| m.max(k.vol))).collect();
+    let gain = |i: usize, j: usize| if firsts[i].0 > 0.0 { firsts[j].0 / firsts[i].0 } else if peaks[i] > 0.0 { peaks[j] / peaks[i] } else { 0.0 };
     let lr = |(g, p): (f64, f64)| (g * (1.0 - p).sqrt(), g * p.sqrt());
     let mut order: Vec<usize> = (0..r.triggers.len()).collect();
     order.sort_by_key(|&i| (r.triggers[i].frame, r.triggers[i].channel));
@@ -71,7 +76,7 @@ pub fn layers(r: &mut Replay, end: impl Fn(usize) -> f64, rate: f64) -> Layers {
                 let ti = &r.triggers[i];
                 ti.channel != tj.channel
                     && (ti.frame == tj.frame
-                        || ((tj.frame as f64) < end(i) && (tj.frame - ti.frame) as f64 <= ECHO_WINDOW_S * rate && first(j).0 < first(i).0))
+                        || ((tj.frame as f64) < end(i) && (tj.frame - ti.frame) as f64 <= ECHO_WINDOW_S * rate))
             })
         });
         match hit {
@@ -87,7 +92,7 @@ pub fn layers(r: &mut Replay, end: impl Fn(usize) -> f64, rate: f64) -> Layers {
                 same_tick += 1;
             }
             Some(i) => {
-                let tap = Tap { delay: (tj.frame - r.triggers[i].frame) as f64 / rate, pan: first(j).1, gain: first(j).0 / first(i).0 };
+                let tap = Tap { delay: (tj.frame - r.triggers[i].frame) as f64 / rate, pan: first(j).1, gain: gain(i, j) };
                 absorbed.entry(i).or_default().taps.push(tap);
                 echoes += 1;
             }
@@ -115,6 +120,19 @@ pub fn layers(r: &mut Replay, end: impl Fn(usize) -> f64, rate: f64) -> Layers {
     keep.sort_unstable();
     let absorbed = keep.iter().map(|i| absorbed.remove(i).unwrap_or_default()).collect();
     Layers { keep, same_tick, echoes, absorbed }
+}
+
+/// Ends each trigger (its path and ticks) at its last heard tick ([`sounds`]) when it is silent from there to its
+/// path's end: what follows plays nothing, and the track is free for the next note (Theta: a pad chord fading out).
+pub fn trim_silent(mut r: Replay, mut paths: Vec<super::Path>) -> (Replay, Vec<super::Path>) {
+    for (t, p) in r.triggers.iter_mut().zip(&mut paths) {
+        let heard = t.ticks.iter().filter(|k| (k.frame as f64) < p.end && sounds(k)).map(|k| (k.frame + k.frames as u64) as f64).fold(f64::MIN, f64::max);
+        if heard > t.frame as f64 && heard < p.end {
+            *p = super::clip(p, t.frame as f64, heard);
+            t.ticks.retain(|k| (k.frame as f64) < heard);
+        }
+    }
+    (r, paths)
 }
 
 /// Puts the phrase triggers of `r` on tracks (spec "Track grouping", default): in time order, a trigger joins the
@@ -250,6 +268,60 @@ pub fn ambience(abs: &[&Absorbed]) -> Ambience {
     Ambience { echo, reverb: true }
 }
 
+/// Moves the ambience reverb of every track that ends in it ([`REVERB`], no lane on it) onto one shared bus (the
+/// device stays the same, fully wet): each such track reaches the master at `1 − wet` and the bus at `wet`, the bus
+/// the master at 1. Freeverb is linear, so the mix is the same up to rounding, with one reverb instead of one per
+/// track. `song`'s last track is the master. Returns the device index map (old → new; a moved reverb maps to
+/// `None`), or `None` when fewer than two tracks carry the reverb (nothing changes).
+pub fn share_reverb(song: &mut crate::model::SongM) -> Option<Vec<Option<usize>>> {
+    use crate::model::{Dev, Trk};
+    use unisynth::{kind::REVERB as KIND, migrate::old_fx_mode_value as mode_value};
+    let values = |wet: f32| {
+        let mut v = vec![mode_value(KIND, 0)];
+        v.extend(REVERB);
+        v[7] = wet;
+        unisynth::migrate::encode_old_fx(&v)
+    };
+    let chunk = values(REVERB[6]);
+    let master = song.tracks.len() - 1;
+    let sharing: Vec<usize> = (0..master)
+        .filter(|&t| {
+            let tr = &song.tracks[t];
+            tr.devices.last().is_some_and(|&d| song.devices[d].kind == KIND && song.devices[d].chunk == chunk)
+                && !tr.autos.iter().any(|a| a.device == tr.devices.len() - 1)
+        })
+        .collect();
+    if sharing.len() < 2 {
+        return None;
+    }
+    let gone: std::collections::BTreeSet<usize> = sharing.iter().map(|&t| *song.tracks[t].devices.last().unwrap()).collect();
+    let mut map = vec![None; song.devices.len()];
+    let mut kept = vec![];
+    for (i, d) in std::mem::take(&mut song.devices).into_iter().enumerate() {
+        if !gone.contains(&i) {
+            map[i] = Some(kept.len());
+            kept.push(d);
+        }
+    }
+    song.devices = kept;
+    for tr in &mut song.tracks {
+        tr.devices = tr.devices.iter().filter_map(|&d| map[d]).collect();
+    }
+    let wet = REVERB[6];
+    song.devices.push(Dev { kind: KIND, chunk: values(1.0) });
+    let bus = Trk { volume: 1.0, receives: sharing.iter().map(|&t| (t, 0, wet)).collect(), devices: vec![song.devices.len() - 1], lane: song.lanes.len(), autos: vec![] };
+    song.lanes.push(vec![]);
+    song.tracks.insert(master, bus);
+    let m = song.tracks.last_mut().unwrap();
+    for r in &mut m.receives {
+        if sharing.contains(&r.0) {
+            r.2 *= 1.0 - wet;
+        }
+    }
+    m.receives.push((master, 0, 1.0));
+    Some(map)
+}
+
 impl Ambience {
     /// The devices after the track's post gain (`(kind, [mode value, p…])`, tempo delay then freeverb) at `tempo`
     /// BPM, and the track volume factor that keeps the dry signal at its level (each mixes dry at `1 − wet`). The
@@ -364,6 +436,68 @@ pub fn remove_device(devs: &mut Vec<crate::model::Dev>, autos: &mut Vec<crate::m
 
 #[cfg(test)]
 mod tests {
+    /// Spec "Shared reverb bus": two tracks ending in the ambience reverb (and one without it) play the same through
+    /// one shared bus, within float rounding.
+    #[test]
+    fn a_shared_reverb_bus_sounds_the_same() {
+        use crate::model::{Dev, SongM, Trk};
+        use synth_core::mix::{Env, Player, Song, DEFAULT_SUB};
+        use synth_core::pool::Pool;
+        use unisynth::{device::UDevice, rng::Xorshift};
+        let ins = || {
+            use unisynth::law::host as inv;
+            use unisynth::params::old::{o, osc_type};
+            let mut p = crate::patch::Patch::new();
+            p.osc(0, o::TYPE, osc_type::encode(osc_type::BLIT));
+            p.osc(0, o::GAIN, inv::inv_gain(1.0));
+            p.env(0, 0.0, 0.0, 1.0, inv::inv_env_ms(5.0));
+            Dev { kind: unisynth::kind::INSTRUMENT, chunk: unisynth::migrate::encode_old(&p.finish(), &[], &[]) }
+        };
+        let (rev, _) = super::Ambience { echo: None, reverb: true }.devices(120);
+        let rev = || Dev { kind: rev[0].0, chunk: unisynth::migrate::encode_old_fx(&rev[0].1) };
+        let lane = |n: u8, at: i32| vec![(at, n, Some(127)), (6000, n, None)];
+        let mut song = SongM {
+            tempo: 120,
+            rate: 44100,
+            length: 1.0,
+            devices: vec![ins(), rev(), ins(), ins(), rev()],
+            lanes: vec![lane(60, 0), lane(67, 3000), lane(72, 9000), vec![]],
+            tracks: vec![
+                Trk { volume: 0.7, receives: vec![], devices: vec![0, 1], lane: 0, autos: vec![] },
+                Trk { volume: 1.0, receives: vec![], devices: vec![2], lane: 1, autos: vec![] },
+                Trk { volume: 0.5, receives: vec![], devices: vec![3, 4], lane: 2, autos: vec![] },
+                Trk { volume: 1.0, receives: vec![(0, 0, 1.0), (1, 0, 1.0), (2, 0, 1.0)], devices: vec![], lane: 3, autos: vec![] },
+            ],
+        };
+        let render = |s: &SongM| {
+            let blob = s.write().unwrap();
+            let song = Song::parse(&blob).unwrap();
+            let env = Env::for_song(&song, None);
+            let need = Player::<UDevice, Xorshift>::required_pool(&song, &env, DEFAULT_SUB).unwrap();
+            let mut mem = vec![0u8; need];
+            let mut pool = Pool::new(&mut mem);
+            let mut p = Player::<UDevice, Xorshift>::new(song, &env, &mut pool, Xorshift::new(1), DEFAULT_SUB).unwrap();
+            let mut out = vec![0f32; 2 * 44100];
+            p.render_f32(&mut out);
+            out
+        };
+        let before = render(&song);
+        let map = super::share_reverb(&mut song).expect("two tracks share it");
+        assert_eq!(map, vec![Some(0), None, Some(1), Some(2), None]);
+        assert_eq!(song.devices.iter().filter(|d| d.kind == unisynth::kind::REVERB).count(), 1);
+        assert_eq!(song.tracks.len(), 5, "the bus sits before the master");
+        let after = render(&song);
+        let peak = before.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.01);
+        let worst = before.iter().zip(&after).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(worst <= 1e-5 * peak.max(1.0), "worst {worst} of peak {peak}");
+        // a single reverb track stays as it is
+        let mut one = SongM { devices: vec![ins(), rev()], lanes: vec![lane(60, 0), vec![]], tracks: vec![
+            Trk { volume: 1.0, receives: vec![], devices: vec![0, 1], lane: 0, autos: vec![] },
+            Trk { volume: 1.0, receives: vec![(0, 0, 1.0)], devices: vec![], lane: 1, autos: vec![] },
+        ], ..song.clone() };
+        assert!(super::share_reverb(&mut one).is_none());
+    }
     use super::*;
     use crate::xm::replay::{TickCtl, Trigger};
 
@@ -426,10 +560,52 @@ mod tests {
     }
 
     #[test]
-    fn a_louder_later_or_other_note_stays() {
-        // spec "A louder or later note stays"
+    fn a_silent_tail_frees_the_track() {
+        // spec "Silent tail": a note at volume 0 from its 8th tick lets the next note (other channel) share its track
+        let mut first = trig(0, 0, 0, 20, 1.0, 0.5, 0.5);
+        for k in &mut first.ticks[8..] {
+            k.vol = 0.0;
+        }
+        let r = Replay { triggers: vec![first, trig(1, 0, 10, 20, 1.0, 0.5, 0.5)], length: 1.0 };
+        let path = |end: f64| crate::cauldron::import::Path { pieces: vec![], end, backward: 0.0, segs: vec![] };
+        let paths: Vec<_> = ends(&r).into_iter().map(path).collect();
+        let span = |r: &Replay, p: &[crate::cauldron::import::Path], i: usize| (r.triggers[i].frame as f64, p[i].end);
+        let before: Vec<_> = (0..2).map(|i| span(&r, &paths, i)).collect();
+        assert_eq!(pack(&r, &ids(), |_| 1, |i| before[i]).len(), 2);
+        let (r, paths) = trim_silent(r, paths);
+        assert_eq!(paths[0].end, (8 * TICK) as f64);
+        assert_eq!(r.triggers[0].ticks.len(), 8);
+        assert_eq!(paths[1].end, (30 * TICK) as f64, "a note heard to its end stays");
+        let plans = pack(&r, &ids(), |_| 1, |i| span(&r, &paths, i));
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].triggers, vec![0, 1]);
+    }
+
+    #[test]
+    fn a_louder_double_is_an_echo_tap() {
+        // spec "Louder double": the same note louder 10 ticks later on another channel is a tap at its gain; both
+        // fading in from silence, the tap takes their loudest ticks' ratio
+        let mut r = Replay { triggers: vec![trig(0, 0, 0, 20, 1.0, 0.5, 0.5), trig(1, 0, 10, 20, 1.0, 0.75, 1.0)], length: 1.0 };
+        let e = ends(&r);
+        let l = layers(&mut r, |i| e[i], RATE);
+        assert_eq!((l.keep, l.echoes), (vec![0], 1));
+        assert!((l.absorbed[0].taps[0].gain - 1.5).abs() < 1e-12 && l.absorbed[0].taps[0].pan == 1.0);
+        let fade = |ch, at, top: f64| {
+            let mut t = trig(ch, 0, at, 20, 1.0, top, 0.5);
+            t.ticks[0].vol = 0.0;
+            t
+        };
+        let mut r = Replay { triggers: vec![fade(0, 0, 0.4), fade(1, 5, 0.6)], length: 1.0 };
+        let e = ends(&r);
+        let l = layers(&mut r, |i| e[i], RATE);
+        assert_eq!((l.keep, l.echoes), (vec![0], 1));
+        assert!((l.absorbed[0].taps[0].gain - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_later_or_other_note_stays() {
+        // spec "A louder or later note stays" (after the first ended)
         let cases = [
-            trig(1, 0, 10, 20, 1.0, 1.0, 0.5), // same volume, later
             trig(1, 0, 30, 20, 1.0, 0.5, 0.5), // after the first ended (20 ticks)
             trig(1, 1, 10, 20, 1.0, 0.5, 0.5), // another sample
             trig(0, 0, 10, 20, 1.0, 0.5, 0.5), // the same channel

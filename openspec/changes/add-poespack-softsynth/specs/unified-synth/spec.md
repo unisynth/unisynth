@@ -39,12 +39,17 @@ the sample section. The index SHALL be structural.
 - **THEN** the slot keeps playing the record it loaded with
 
 ### Requirement: Record layout
-A record SHALL be, little-endian: `"ER"`, `u8` version 1, `u8` kind (1 phrase voice, 2 additive pad, 3 sine chirp, 4
+A record SHALL be, little-endian: `"ER"`, `u8` version 2, `u8` kind (1 phrase voice, 2 additive pad, 3 sine chirp, 4
 partial stack, 5 sine mix, 6 noise burst: the oscillator type / 2 − 4), `u8` flags (bit 0 Pure's build, bit 1 comb; no
-other bit), `i32` skip, `u32` frames (1–65 536), the kind's body, and the comb block when flagged.
+other bit), `i32` skip, `u32` frames (1–65 536), `f32` reference rate (Hz, 1–1 000 000), the kind's body, and the comb
+block when flagged. Any other version SHALL be rejected.
 
 #### Scenario: Unknown flag
 - **WHEN** a record's flags byte has bit 2 set
+- **THEN** loading returns an error
+
+#### Scenario: Version 1 record
+- **WHEN** a record's version byte is 1
 - **THEN** loading returns an error
 
 ### Requirement: Record bodies
@@ -85,7 +90,48 @@ f64 bit patterns and finite.
 
 ### Requirement: Record frame functions
 A record engine SHALL compute its frames from its record alone: parameters, steps and entry state. Every f32 store and
-integer conversion SHALL truncate toward zero, and the output SHALL be the 8-bit value divided by 128.
+integer conversion inside the generator SHALL truncate toward zero. The output SHALL NOT be rounded to 8 bits: it SHALL
+be the generator's value clamped to the original's 8-bit range, divided by 128.
+
+#### Scenario: Pitch 1 is the original
+- **WHEN** a record runs at pitch 1
+- **THEN** each value, stored to 8 bits as the original stored it, equals the original's frame
+
+### Requirement: Record synth playback
+A record engine slot's ratio `r` SHALL be the slot pitch × 256 over the record's reference rate. The generator's
+pitch (`r^(1−q)`, [Record time follow]) SHALL scale only the oscillators' phase steps (the phrase voice's oscillators,
+the pad's partials, the chirp's `1/v` step, the stack's partials, the sine mix's phase, the noise burst's table read).
+
+#### Scenario: An octave up, fixed time base
+- **WHEN** a Phrase voice record plays one octave above its reference at time follow 0
+- **THEN** its oscillators run at twice the phase step and its steps change at the same call frames as at the reference
+
+#### Scenario: Timing at another note
+- **WHEN** a record slot plays note 72 at a song rate equal to its reference rate, at time follow 0
+- **THEN** it renders one call frame per output frame
+
+### Requirement: Record time follow
+A record slot's shape field 1 SHALL be its time follow `q` (0–1): its run SHALL advance `r^q` call frames per
+reference-rate frame (steps, gates, slides, sweeps and loop turns follow the note) and its generator's pitch SHALL be
+`r^(1−q)`. At `q` = 1 the pitch SHALL be exactly 1 (the original's arithmetic at the note's speed); at `q` = 0 the time
+base SHALL stay the reference rate's.
+
+#### Scenario: Time follow 1
+- **WHEN** a Phrase voice record plays an octave below its reference at time follow 1
+- **THEN** it runs at pitch 1, one call frame per two output frames, its first gate closing at twice the frames
+
+### Requirement: Record key follow
+A record slot's shape field 0 SHALL be its key-follow amount `p` (0–1). The generator's filters SHALL run at time scale
+`s = r^p`: resonance `s` times higher (the denominator over `s²`, not below `min(den, g/2)`), the velocity's loss per
+frame `s` times larger, a differentiator's factor over `s`. At `s` = 1 they SHALL be the original's arithmetic.
+
+#### Scenario: Ringing an octave up
+- **WHEN** an impulse enters a record filter at `s` = 2
+- **THEN** it rings at twice the rate and dies in about half the frames, and stays bounded at `s` = 8
+
+#### Scenario: No follow
+- **WHEN** key follow is 0
+- **THEN** the filters are those at pitch 1, whatever the note
 
 #### Scenario: Table quirks
 - **WHEN** the record engines' tables are built
@@ -97,31 +143,37 @@ integer conversion SHALL truncate toward zero, and the output SHALL be the 8-bit
 - **THEN** its new state is `s·0x13A4E35 + 1` (mod 2³²) and its output `(s >> 16) & 0x7fff` of the new state
 
 ### Requirement: Record engine checkpoints
-A record engine slot SHALL take from the pool, per voice, 64 state snapshots and two 1024-frame blocks, sized for its
-record's kind, and store its state at every multiple of 1024 engine frames while it plays forward. Backward passes,
-turns and seeks SHALL replay forward from the nearest valid snapshot at or below the needed frame, or from the
-record's entry state. The engine frames SHALL equal those of a forward run from frame 0 exactly.
-
-#### Scenario: Backward equals reversed forward
-- **WHEN** a Phrase voice note runs forward to frame 30 000, and a backward note-on at frame 30 000 follows on the same
-  voice
-- **THEN** its engine frames from 30 000 down to 0 equal those frames of a forward run, reversed, exactly
+A record engine slot SHALL take from the pool, per voice, 64 state snapshots, and store its state at every multiple of
+1024 call frames while it plays. A seek SHALL replay forward, at the note's pitch, from the nearest valid snapshot at or
+below the needed frame, from the state at the last note-on's frame, or from the record's entry state. At one pitch
+throughout, the frames SHALL equal those of a run from frame 0 exactly; a snapshot taken at another pitch carries that
+pitch's oscillator phases.
 
 #### Scenario: Seek equals replay
 - **WHEN** an Additive pad note starts at frame 20 000 on a fresh voice
-- **THEN** its engine frames equal frames 20 000 onward of a run from frame 0
+- **THEN** its frames equal frames 20 000 onward of a run from frame 0 at the note's pitch
 
-#### Scenario: Snapshots survive a turn
-- **WHEN** a capacity-1 Additive pad voice gets a note-off and a backward note-on at the same frame
-- **THEN** the backward note-on replays no frames, and its render call stays within the budget
+### Requirement: Record pitch-1 cache
+A record slot SHALL compute each of its generator's values at pitch 1 once per voice and load: a run SHALL keep its
+values before the comb as it first reaches them (`frames` floats from the pool), and every later note-on, loop turn and
+backward pass at pitch 1 SHALL read them; a comb SHALL run live on them. The output SHALL equal the live run's.
 
-### Requirement: Comb records play forward only
-A record with a comb stage SHALL never play backward: its backward runs play forward, and the checkpoint exactness
-above does not apply to them.
+#### Scenario: Computed once
+- **WHEN** a Phrase voice at pitch 1 plays frames 0–3 999 forward, 3 999–2 000 backward, then 1 000–3 999 forward
+- **THEN** its generator steps once per call frame up to 3 999 in all, and every pass gives the run's values
 
-#### Scenario: Backward run of a comb record
-- **WHEN** a comb record's note-on carries the backward byte
-- **THEN** it plays forward and keeps its delay lines
+### Requirement: Records play backward
+A note-on with the backward byte SHALL play a record without a comb backward from its frame: the run's values in
+reverse order, from two blocks of 1024 values per voice that a forward run writes as it plays and a backward run fills
+ahead from its snapshots, at most a few generator steps per frame. A comb record SHALL play forward.
+
+#### Scenario: Ping-pong turn
+- **WHEN** a Phrase voice plays frames 0 to 3 699 forward, then a note-on with the backward byte at 3 699
+- **THEN** it plays the same values in reverse order, replaying nothing at the turn
+
+#### Scenario: Backward byte on a fresh voice
+- **WHEN** a Phrase voice note-on at frame 3 500 carries the backward byte
+- **THEN** it plays frames 3 500, 3 499, … of a run from frame 0
 
 ### Requirement: Record length
 A record declaring more than 65 536 frames SHALL be rejected at load.
@@ -131,12 +183,12 @@ A record declaring more than 65 536 frames SHALL be rejected at load.
 - **THEN** loading returns an error naming the entry
 
 ### Requirement: Record engine budget
-No render call of one record-engine voice SHALL take more than 50 µs, forward, backward or at a turn (reference
-machine, release build). Seeks past the snapshots are measured and recorded.
+No render call of one record-engine voice SHALL take more than 50 µs while it plays (reference machine, release
+build). Seeks past the snapshots are measured and recorded.
 
-#### Scenario: Backward budget
+#### Scenario: Playing budget
 - **WHEN** the converted Theta renders
-- **THEN** no render call of a record-engine voice exceeds 50 µs
+- **THEN** no render call of a record-engine voice that seeks nothing exceeds 50 µs
 
 ### Requirement: Record comb stage
 A record whose generator ran feedback combs SHALL be played through live delay lines, one per comb pass of both

@@ -185,7 +185,7 @@ fn capacity(values: &[f32; COUNT]) -> usize {
 type Runs<'a> = [core::iter::Flatten<core::option::IntoIter<core::slice::IterMut<'a, crate::osc::RecRun<'a>>>>; pm::OSC_SLOTS];
 
 /// Pool bytes of the record slots (change add-poespack-softsynth, design D4/D9): per slot its own table, and per voice
-/// its run, snapshots, blocks and comb lines (overflow-checked).
+/// its run, snapshots and comb lines (overflow-checked).
 #[cfg(feature = "us-osc-record")]
 fn records_need(chunk: &Chunk, n: usize) -> Result<usize, LoadError> {
     use crate::osc::record::{run_need, Gen, Rec, RecRun, AUX_LEN};
@@ -193,8 +193,8 @@ fn records_need(chunk: &Chunk, n: usize) -> Result<usize, LoadError> {
     for i in 0..pm::OSC_SLOTS {
         let Some((kind, body)) = chunk.record_of(i) else { continue };
         let r = Rec::parse(body, kind)?;
-        let (snaps, buf, lines) = run_need(&r);
-        let per = [Pool::need::<RecRun>(1), Pool::need::<Gen>(snaps), Pool::need::<i8>(buf), Pool::need::<f32>(lines)]
+        let (snaps, lines) = run_need(&r);
+        let per = [Pool::need::<RecRun>(1), Pool::need::<Gen>(snaps), Pool::need::<f32>(lines)]
             .iter()
             .try_fold(0usize, |a, &b| a.checked_add(b))
             .ok_or(LoadError::OutOfMemory)?;
@@ -225,13 +225,10 @@ fn records_new<'a>(chunk: &Chunk<'a>, n: usize, pool: &mut Pool<'a>) -> Result<R
         } else {
             &[]
         };
-        let (s, b, l) = run_need(&r);
+        let (s, l) = run_need(&r);
         let mut snaps = pool.slice_with(n * s, |_| Gen::default())?.chunks_exact_mut(s.max(1));
-        let mut bufs = pool.slice_with(n * b, |_| 0i8)?.chunks_mut(b.max(1));
         let mut lines = pool.slice_with(n * l, |_| 0.0f32)?.chunks_mut(l.max(1));
-        *o = Some(pool.slice_with(n, |_| {
-            RecRun::new(r, aux, snaps.next().unwrap(), bufs.next().unwrap_or(&mut []), lines.next().unwrap_or(&mut []))
-        })?);
+        *o = Some(pool.slice_with(n, |_| RecRun::new(r, aux, snaps.next().unwrap(), lines.next().unwrap_or(&mut [])))?);
     }
     Ok(out.map(|o| o.map(|s| s.iter_mut()).into_iter().flatten()))
 }

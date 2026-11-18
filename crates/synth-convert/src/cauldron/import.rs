@@ -667,7 +667,7 @@ pub struct Converted {
     pub muted: f64,
     /// Phrase tracks, stored-sample tracks.
     pub tracks: (usize, usize),
-    /// Per song track (the master excluded): its record, `None` for a stored sample.
+    /// Per song track (the master excluded): its record, `None` for a stored sample or the shared reverb bus.
     pub records: Vec<Option<usize>>,
     /// Per song track (the master excluded): a name from its XM sample, record and class ([`track_names`]).
     pub names: Vec<String>,

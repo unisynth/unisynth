@@ -150,7 +150,7 @@
 - [x] 7.1 `project/music/released/quad-pure.song.json` and `quad-theta.song.json` with the meta (§6), NOTICE entries,
   and both songs in the group "GUS 64K intros, 1998 (softsynth XMs)". Done (`tools/xm-gen/make-demos.py`,
   `project/music/NOTICE.md`, `tools/song-page/build.ts`); Fudge's song unchanged.
-- [ ] 7.2 `scripts/build-daw.sh && scripts/build-songs.sh` (with `GM_DLS`), then listen in the DAW and on the songs
+- [x] 7.2 `scripts/build-daw.sh && scripts/build-songs.sh` (with `GM_DLS`), then listen in the DAW and on the songs
   page. Built (site/daw, site/songs: 486 songs); the songs page plays Theta in the browser (rendering ahead of the
   playhead). Open: listening by the user.
 
@@ -163,3 +163,48 @@
 - [x] 8.3 `code-review` gate, then commit. Review (CodeRabbit, uncommitted): DAW summary now names a record of the
   wrong kind (fixed); two record slots sharing an entry stay allowed (the spec errors only on record + sampler; test
   added); one finding in another change's file (elevated parity). Committed with this change's files only (the tree also held another session's work; site/ left for a joint rebuild commit).
+
+## 9. Synth playback (D10, from listening in 7.2)
+
+- [x] 9.1 Engine: layout version 2 with the reference rate; `step`/`frame` take the pitch; the oscillator steps scale
+  by it; no output rounding (`value`); `RecRun` forward only (no blocks), `set_rate`, `start(.., r)`, `next(r)`.
+  Verify: `cargo test -p unisynth --lib` (record tests: pitch 1 = the original's bytes, unrounded output, seek ≡ run
+  at one pitch, backward byte plays forward, pitch scales the oscillators and keeps the timing; voice: note 72 is
+  pitch 2 at one call frame per output frame, the slot octave is pitch).
+- [x] 9.2 Converter: the reference rate per key (longest-held playback rate), paths at that rate, `encode(.., rate)`,
+  records never seekable. Verify: `cargo test -p synth-convert --lib` (frame parity at pitch 1: 54/54).
+- [x] 9.3 DAW summary: version 2 header, the rate. Verify: `bun test packages/daw/src/ui/model`.
+- [x] 9.4 Songs: re-convert both, rebuild the site, listen; NOTICE, make-demos texts, docs and AGENTS rows. Done:
+  `make-demos.py` (Theta 2478 KB, Pure 4270 KB; Fudge unchanged), site rebuilt (489 songs); song vs the OpenMPT renders
+  Theta −0.21 dB, bands ≤ 1.75 dB, Pure +0.41 dB, bands ≤ 1.35 dB (`plain-xm-report.md`, rows marked by design);
+  workspace and `bun test` green (known `quirk-survey` failure). Listening: 7.2.
+- [x] 9.5 Key follow (D11): `Pitch {r, s}`, the filters at time scale `s` (`follow_den`, `follow_keep`), shape 0 =
+  `REC_KEY_FOLLOW` (`record_sample`, note-on), the converter writes 1, DAW knob "key follow". Verify: `cargo test -p
+  unisynth --lib record` (ringing at s = 2, stable at 8; shape 0 in the voice), `cargo test -p synth-convert --lib
+  poes` (54/54 at pitch 1, key follow 1 written).
+- [x] 9.6 Shared reverb bus (D11): `compact::share_reverb` in `xm::convert`, the bus named "Reverb (shared)". Verify:
+  `cargo test -p synth-convert --lib shared_reverb` (render equal within rounding; fails without the dry share), old vs
+  new conversions of Fudge and the TBL songs within one 16-bit step; TBL identity re-recorded (release layout only);
+  songs regenerated (Quad, Fudge, TBL), site rebuilt; `tests/cauldron.rs` expects the one bus track. Parity report:
+  Theta −0.18 dB, bands ≤ 1.55 dB; Pure +0.46 dB, bands ≤ 1.35 dB. Workspace, features and `bun test` green (known
+  `quirk-survey`; two metrics tests time out only under load).
+- [x] 9.7 Fewer tracks (D12): `compact::trim_silent` in `xm::convert` (compact layout), `compact::layers` drops
+  louder doubles as taps. Verify: `cargo test -p synth-convert --lib compact` (silent tail shares a track, fails
+  without the trim; louder double and fade-in double are taps), `tests/cauldron.rs` counts (Jizz 604 dropped, 7
+  stored), TBL identity re-recorded, songs regenerated, plain-XM parity.
+- [x] 9.8 Backward playback (D13): `RecRun` blocks (`keep`, `fill_to`, `next_back`), `start` backward without a comb,
+  `run_need` + 2·S; converter `seekable = !has_comb`. Verify: `cargo test -p unisynth --lib record` (turn = forward
+  reversed, at most 3 steps per frame; fresh backward start; fails with the run stepping forward), `cargo test -p
+  synth-convert --lib poes` (a pad's backward pass is a backward note).
+- [x] 9.9 Time follow (D14): shape 1 `REC_TIME_FOLLOW`, `osc::record_clock`, converter writes 1 and times runs at their
+  own rate, DAW label "time follow". Verify: `cargo test -p unisynth --lib time_follow` (clock follows: the gate at
+  twice the frames; pitch exactly 1 at q = 1; fails with a fixed clock), `cargo test -p synth-convert --lib poes`
+  (octave-up note half as long, time follow 1 written), Theta pad solo vs original, plain-XM parity: Theta 0.00 dB,
+  bands ≤ 0.90 dB; Pure +0.17 dB, bands ≤ 0.85 dB. Workspace, features and `bun test` green (known `quirk-survey`).
+- [x] 9.10 Pitch-1 cache (D15): `RecRun` `cache`/`known`/`front`, `pre`, `next_cached`, `run_need` + frames. Verify:
+  `cargo test -p unisynth --lib record` (each frame computed once over forward, backward, re-entry and a fresh note;
+  a comb record equals the run without the cache), Quad renders byte-identical to before, `/tmp`-bench of
+  `synth.wasm` (Pure 67 → 16 % of a core).
+- Listening (7.2) closed 2026-11-17: the user approved the Quad songs after D11–D15 (key follow, shared reverb, fewer
+  tracks, backward passes, time follow, the pitch-1 cache).
+

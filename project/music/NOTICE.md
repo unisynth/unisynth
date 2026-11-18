@@ -115,10 +115,12 @@ It also holds the soundtracks of Quad's two 64K intros: "Theta", music by G-Day 
 `quad-theta.song.json`, and "Pure", music by Darkxceed (Demozoo 21496; its PURE.NFO names poespack as his softsynth),
 `quad-pure.song.json`, both written by `tools/xm-gen/make-demos.py`. Theta generated 23 of its 27 XM samples and Pure 31
 of its 34; they play here as the unified synth's record oscillators (Phrase voice, Additive pad, Sine chirp, Partial
-stack, Sine mix, Noise burst), each from the generator's own record read from the running intro by `tools/xm-gen`:
-Theta's samples bit for bit, Pure's generators bit for bit before their combs, which play as live delay lines without
-the original's tail fold, instrument 1's stored waveform approximated by eight harmonics. Against the OpenMPT renders of
-the XMs with the executables' samples they are within 0.2 dB loudness and 0.9 dB per octave band
+stack, Sine mix, Noise burst), each from the generator's own record read from the running intro by `tools/xm-gen`,
+at the note's speed as the original's sample (steps, sweeps and ping-pong loops follow the note), the output not
+rounded to 8 bits. Theta's samples are the executable's before their 8-bit store, and Pure's generators before their
+combs, which play as live delay lines without the original's tail fold (their ping-pong loops play forward);
+instrument 1's stored waveform is approximated by eight harmonics. Against the OpenMPT renders of the XMs with the
+executables' samples the songs are within 0.2 dB loudness and 0.9 dB per octave band
 (`tools/unisynth-parity/plain-xm.ts`). **No licence is stated: the music belongs to its authors.** Same rules: published
 pending the authors' permission, removed at their request, adapted versions.
 

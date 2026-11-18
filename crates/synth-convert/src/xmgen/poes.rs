@@ -78,8 +78,8 @@ impl<'a> P<'a> {
     }
 }
 
-/// The record bytes of a map entry of `engine` (design D3); errors name the field.
-pub fn encode(engine: &str, params: &Value) -> Result<Vec<u8>, String> {
+/// The record bytes of a map entry of `engine` at reference rate `rate` (Hz; design D3, D10); errors name the field.
+pub fn encode(engine: &str, params: &Value, rate: f64) -> Result<Vec<u8>, String> {
     let k = kind_of(engine).ok_or(format!("{engine} is no record engine"))?;
     let p = P(params, "params".into());
     let b = p.opt("tables").map(|t| t.int(1, 2)).transpose()? == Some(2);
@@ -94,6 +94,11 @@ pub fn encode(engine: &str, params: &Value) -> Result<Vec<u8>, String> {
         None => p.at("steps")?.int(1, 16)? * p.at("step_len")?.int(1, 65_536)?,
     };
     w.u32(frames as u32);
+    let r = rate as f32;
+    if !(1.0..=unisynth::osc::record::MAX_RATE).contains(&r) {
+        return Err(format!("reference rate {rate} Hz is outside 1..={}", unisynth::osc::record::MAX_RATE));
+    }
+    w.u32(r.to_bits());
     let bits = |w: &mut W, q: &P, k: &str| -> Result<(), String> { Ok(w.u32(q.at(k)?.bits()?)) };
     match k {
         kind::PHRASE => {
@@ -339,26 +344,33 @@ impl super::Engine for RecordEngine {
     fn id(&self) -> &'static str {
         self.id
     }
-    /// Seekable both ways, except a comb record (its backward runs play forward, D2).
+    /// Without a comb: a ping-pong pass plays backward (D13); a comb record plays forward (D9).
     fn seekable(&self, params: &Value) -> bool {
         !has_comb(params)
     }
     fn validate(&self, params: &Value) -> Result<(), String> {
-        encode(self.id, params).map(|_| ())
+        encode(self.id, params, crate::cauldron::R).map(|_| ())
+    }
+    fn reference_rate(&self) -> bool {
+        true
     }
     /// The stand-in clocked slot (the type and the record come after the migration), as Fudge's engines: one voice,
     /// full level from the note-on, a 1 ms release. The record's 8-bit frames / 128 are at Fudge's full scale.
+    /// Key follow 1 (D10) and time follow 1 (D14): the whole generator at the note's speed, as the original's
+    /// resampled sample.
     fn instrument(&self, _params: &Value, clock: f64) -> [f32; unisynth::params::old::COUNT] {
-        super::fudge::instrument(&[], clock)
+        use unisynth::params::shape::{REC_KEY_FOLLOW, REC_TIME_FOLLOW};
+        super::fudge::instrument(&[(REC_KEY_FOLLOW, 1.0), (REC_TIME_FOLLOW, 1.0)], clock)
     }
     fn v3_type(&self) -> Option<usize> {
         Some(self.ty)
     }
-    fn record(&self, params: &Value) -> Option<Vec<u8>> {
-        Some(encode(self.id, params).expect("validated"))
+    fn record(&self, params: &Value, rate: f64) -> Option<Vec<u8>> {
+        Some(encode(self.id, params, rate).expect("validated"))
     }
-    /// One note per run of the sample; a comb record's later runs of one trigger (loop re-entries, ping-pong turns
-    /// played forward) carry the backward byte, which keeps its delay lines running (D9).
+    /// One note per run of the sample (a backward pass backward, D13); a comb record's later runs of one trigger
+    /// (loop re-entries, ping-pong turns played forward) carry the backward byte, which keeps its delay lines running
+    /// (D9).
     fn events(&self, params: &Value, _clock: f64, path: &crate::cauldron::import::Path) -> Vec<crate::cauldron::PhraseEv> {
         let mut evs = super::tone_events(path, self.seekable(params));
         if has_comb(params) {

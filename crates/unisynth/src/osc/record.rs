@@ -11,10 +11,15 @@
 //! The original ran with the FPU rounding toward zero: each f32 store truncates ([`f32t`]), the rest is f64 here
 //! (x87 80-bit there, design D5).
 //!
-//! # Layout (little-endian, version 1)
+//! The engine plays them as a synth (design D10): the generator always runs at the record's reference rate (call
+//! frames per second), so its steps, envelopes, filters, LFOs and combs keep their timing at every pitch, and the
+//! note's pitch `r` (its playback rate over the reference rate) scales only the oscillators' phase steps. The output
+//! is the generator's value unrounded (/128). At `r` = 1 the values are the original's before its 8-bit store.
+//!
+//! # Layout (little-endian, version 2)
 //!
 //! Header: `"ER"`, `u8` version, `u8` kind (1–6 = osc type (11–21) / 2 − 4), `u8` flags (bit 0 build B, bit 1
-//! comb), `i32` skip, `u32` frames. Then the kind's body ([`Phrase`], [`Pad`], [`Chirp`], [`Stack`], [`Mix`],
+//! comb), `i32` skip, `u32` frames, `f32` rate (the reference rate, Hz). Then the kind's body ([`Phrase`], [`Pad`], [`Chirp`], [`Stack`], [`Mix`],
 //! [`Burst`], each documented with its fields in order), then the comb block when flagged. The parse consumes every
 //! byte: a short or long entry is an error.
 
@@ -22,7 +27,9 @@ use super::engine::f32t;
 use synth_core::mix::LoadError;
 
 pub const MAGIC: [u8; 2] = *b"ER";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
+/// Highest reference rate (Hz).
+pub const MAX_RATE: f32 = 1_000_000.0;
 /// Longest record (call frames).
 pub const MAX_FRAMES: u32 = 65_536;
 /// Most partials of a pad or of all stacks of a record together.
@@ -243,8 +250,22 @@ pub struct Flt {
 
 /// Theta's filter (six modes: loop gain 14 or 2, with or without a differentiator; resonance from `2^(c/25)` or
 /// `2^c`). Modes 1, 2, 4 and 5 keep the previous input.
-fn filter_a(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32) {
-    filter_a_den(f, mode, res, inp, c, den_a(mode, c))
+fn filter_a(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, s: f64) {
+    filter_a_den(f, mode, res, inp, c, den_a(mode, c), s)
+}
+
+/// Key-follow (design D10): the filter at time scale `s` (its resonance `s` times higher, its damping per frame `s`
+/// times stronger, its differentiator `1/s`), as the original's sample played `s` times faster. `s` = 1 is the
+/// original's arithmetic. The denominator never drops below `min(den, g/2)` (the loop stays stable).
+#[inline]
+fn follow_den(den: f64, g: f64, s: f64) -> f64 {
+    if s == 1.0 { den } else { (den / (s * s)).max(den.min(g / 2.0)) }
+}
+
+/// The velocity's retention per frame `k` at time scale `s`.
+#[inline]
+fn follow_keep(k: f64, s: f64) -> f64 {
+    if k >= 1.0 { k } else { (1.0 - s * (1.0 - k)).max(0.0) }
 }
 
 /// Theta's resonance denominator at cutoff `c` (constant cutoffs compute it once).
@@ -262,9 +283,10 @@ fn pow2(x: f64) -> f64 {
     libm::pow(2.0, x)
 }
 
-fn filter_a_den(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, den: f64) {
+fn filter_a_den(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, den: f64, s: f64) {
     let g = if mode < 3 { 14.0 } else { 2.0 };
-    let (inp, c) = (inp as f64, c as f64);
+    let (inp, c) = (inp as f64, if s == 1.0 { c as f64 } else { c as f64 / s });
+    let den = follow_den(den, g, s);
     let x = match mode {
         0 | 3 => inp - f.out as f64 * g,
         1 | 4 => {
@@ -281,18 +303,24 @@ fn filter_a_den(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, den: f64) {
         }
         _ => return,
     };
-    let x = if mode < 3 { x / den + res as f64 / 255.0 * f.vel as f64 } else { x / den + f.vel as f64 / res as f64 };
+    let x = if s == 1.0 {
+        if mode < 3 { x / den + res as f64 / 255.0 * f.vel as f64 } else { x / den + f.vel as f64 / res as f64 }
+    } else {
+        let k = if mode < 3 { res as f64 / 255.0 } else { 1.0 / res as f64 };
+        x / den + follow_keep(k, s) * f.vel as f64
+    };
     f.vel = f32t(x);
     f.out = f32t(x + f.out as f64);
 }
 
 /// Pure's filter (modes 0, 2, 3, 5: loop gain 2, resonance `2^c − 0.6`; 3 and 5 add the velocity once more).
-fn filter_b(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32) {
-    filter_b_den(f, mode, res, inp, c, den_b(c))
+fn filter_b(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, s: f64) {
+    filter_b_den(f, mode, res, inp, c, den_b(c), s)
 }
 
-fn filter_b_den(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, den: f64) {
-    let (inp, c) = (inp as f64, c as f64);
+fn filter_b_den(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, den: f64, s: f64) {
+    let (inp, c) = (inp as f64, if s == 1.0 { c as f64 } else { c as f64 / s });
+    let den = follow_den(den, 2.0, s);
     let x = if mode == 2 || mode == 5 {
         let t = f32t((inp - f.prev as f64) * c) as f64;
         f.prev = inp as f32;
@@ -300,10 +328,10 @@ fn filter_b_den(f: &mut Flt, mode: u8, res: f32, inp: f32, c: f32, den: f64) {
     } else {
         inp - f.out as f64 * 2.0
     };
-    let s = x / den + f.vel as f64 / res as f64;
-    f.vel = f32t(s);
-    let o = f32t(s + f.out as f64);
-    f.out = if mode == 3 || mode == 5 { f32t(f.vel as f64 + o as f64) } else { o };
+    let v = if s == 1.0 { x / den + f.vel as f64 / res as f64 } else { x / den + follow_keep(1.0 / res as f64, s) * f.vel as f64 };
+    f.vel = f32t(v);
+    let o = f32t(v + f.out as f64);
+    f.out = if mode == 3 || mode == 5 { f32t(if s == 1.0 { f.vel as f64 } else { f.vel as f64 / s } + o as f64) } else { o };
 }
 
 /// Clips the 8-bit output in place (Theta: `[bias − 128, 127 − bias]`) and returns its integer part.
@@ -315,7 +343,8 @@ fn clip8(out: &mut f32, bias: u8) -> f32 {
     if *out < lo {
         *out = lo;
     }
-    ti(*out as f64) as f32
+    // the original stored it to 8 bits here; the engine does not round (design D10)
+    *out
 }
 
 /// A low-frequency sine: `tab[phase]·depth·sign/128 + depth`, the phase stepping by `rate` from `phase0`.
@@ -562,6 +591,8 @@ pub struct Rec<'a> {
     /// The XM sample's offset into the generator's call: XM frame f is call frame f + skip.
     pub skip: i32,
     pub frames: u32,
+    /// The reference rate: call frames per second at every pitch (design D10).
+    pub rate: f32,
     pub body: Body<'a>,
     pub comb: Option<Comb<'a>>,
 }
@@ -581,7 +612,8 @@ impl<'a> Rec<'a> {
         let b = flags & FLAG_B != 0;
         let skip = r.u32()? as i32;
         let frames = r.u32()?;
-        ok((1..=MAX_FRAMES).contains(&frames) && skip.unsigned_abs() <= MAX_FRAMES)?;
+        let rate = r.f32()?;
+        ok((1..=MAX_FRAMES).contains(&frames) && skip.unsigned_abs() <= MAX_FRAMES && (1.0..=MAX_RATE).contains(&rate))?;
         init();
         let tab_ok = |id: u8| table(b, id).is_some();
         let mode_ok = |m: u8| if b { matches!(m, 0 | 2 | 3 | 5) } else { m < 6 };
@@ -740,7 +772,7 @@ impl<'a> Rec<'a> {
             None
         };
         ok(r.i == entry.len())?;
-        Ok(Rec { kind, b, skip, frames, body, comb })
+        Ok(Rec { kind, b, skip, frames, rate, body, comb })
     }
 
     /// Floats of the comb's delay lines (0 without a comb).
@@ -768,10 +800,17 @@ impl<'a> Rec<'a> {
         }
     }
 
-    /// The final 8-bit value of a generator value (the comb's bias for a comb record).
+    /// The original's 8-bit store of a value (the comb's bias for a comb record): the reference the parity checks
+    /// compare at `r` = 1; the engine does not round ([`Rec::value`]).
     pub fn byte(&self, v: f32) -> i8 {
         let bias = self.comb.map_or(0, |c| c.bias) as i64;
         ti(v as f64).clamp(bias - 0x80, 0x7f - bias) as i8
+    }
+
+    /// The output of a value (design D10): the original's 8-bit range unrounded, / 128.
+    pub fn value(&self, v: f32) -> f32 {
+        let bias = self.comb.map_or(0, |c| c.bias) as f32;
+        v.clamp(bias - 128.0, 127.0 - bias) * (1.0 / 128.0)
     }
 }
 
@@ -810,7 +849,8 @@ pub struct Gen {
     pub rng: u32,
     pub gains: [f32; MAX_STACKS],
     pub parts: [Part; MAX_PARTIALS],
-    /// Phrase: the step's target pitch `2^(note/12)` and its gate frame.
+    /// Phrase: the step's target pitch `2^(note/12)` and its gate frame. Closed-form pad, burst: the read position
+    /// (call frames at `r` = 1, design D10).
     pub b: f64,
     pub thr: f64,
 }
@@ -828,6 +868,34 @@ impl Gen {
 impl Default for Gen {
     fn default() -> Self {
         Gen::ZERO
+    }
+}
+
+/// A generator's pitch (design D10): `r` scales the oscillators' phase steps, `s` (= `r^key follow`) the filters' time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pitch {
+    pub r: f64,
+    pub s: f64,
+}
+
+impl Pitch {
+    pub const ONE: Pitch = Pitch { r: 1.0, s: 1.0 };
+
+    /// Pitch 1 exactly (the original's arithmetic; the run's cache serves it).
+    #[inline]
+    pub fn is_one(self) -> bool {
+        self.r == 1.0 && self.s == 1.0
+    }
+    /// Pitch `r` with key-follow amount `kf` (0..1): `s = r^kf`.
+    pub fn new(r: f64, kf: f64) -> Pitch {
+        Pitch { r, s: if kf == 0.0 { 1.0 } else { libm::pow(r, kf) } }
+    }
+}
+
+/// Pitch `r`, the filters not following.
+impl From<f64> for Pitch {
+    fn from(r: f64) -> Pitch {
+        Pitch { r, s: 1.0 }
     }
 }
 
@@ -907,38 +975,39 @@ impl Rec<'_> {
         g
     }
 
-    /// The generator value of call frame `g.c` (before the comb), and `g` moves on one frame. Past the record's
-    /// frames, or past the generator's own end, it is 0 (the state then holds).
-    pub fn step(&self, g: &mut Gen, aux: Aux) -> f32 {
+    /// The generator value of call frame `g.c` (before the comb) at pitch `r`, and `g` moves on one frame. Past the
+    /// record's frames, or past the generator's own end, it is 0 (the state then holds).
+    pub fn step(&self, g: &mut Gen, aux: Aux, pt: impl Into<Pitch>) -> f32 {
+        let pt = pt.into();
         let c = g.c;
         if c >= self.frames {
             return 0.0;
         }
         g.c = c + 1;
         match &self.body {
-            Body::Phrase(p) => self.phrase(p, g),
-            Body::Pad(p) => pad(p, g, c),
-            Body::Chirp(ch) => self.chirp(ch, g),
-            Body::Stack(s) => stack(s, g, aux, c),
-            Body::Mix(m) => mix(m, g, c, self.frames),
-            Body::Burst(b) => burst(b, g, aux, c),
+            Body::Phrase(p) => self.phrase(p, g, pt),
+            Body::Pad(p) => pad(p, g, c, pt),
+            Body::Chirp(ch) => self.chirp(ch, g, pt.r),
+            Body::Stack(s) => stack(s, g, aux, c, pt),
+            Body::Mix(m) => mix(m, g, c, self.frames, pt),
+            Body::Burst(b) => burst(b, g, aux, c, pt),
         }
     }
 
-    /// The 8-bit frame at call frame `g.c` (0 past the record's frames), through the comb when the record has one;
-    /// `g` and the comb move on one frame.
-    pub fn frame(&self, g: &mut Gen, comb: &mut CombRun, aux: Aux) -> i8 {
+    /// The value at call frame `g.c` at pitch `r` (0 past the record's frames), through the comb when the record
+    /// has one, unrounded; `g` and the comb move on one frame.
+    pub fn frame(&self, g: &mut Gen, comb: &mut CombRun, aux: Aux, pt: impl Into<Pitch>) -> f32 {
         if g.c >= self.frames {
-            return 0;
+            return 0.0;
         }
-        let v = self.step(g, aux);
-        self.byte(match &self.comb {
+        let v = self.step(g, aux, pt);
+        match &self.comb {
             Some(c) => comb.step(c, v),
             None => v,
-        })
+        }
     }
 
-    fn phrase(&self, p: &Phrase, g: &mut Gen) -> f32 {
+    fn phrase(&self, p: &Phrase, g: &mut Gen, pt: Pitch) -> f32 {
         let n = p.steps as u32;
         if g.k > n {
             return 0.0;
@@ -1007,11 +1076,11 @@ impl Rec<'_> {
             g.inp = 0.0;
         }
         if self.b {
-            filter_b(&mut g.flt, p.mode, p.res, g.inp, cf);
+            filter_b(&mut g.flt, p.mode, p.res, g.inp, cf, pt.s);
         } else {
-            filter_a(&mut g.flt, p.mode, p.res, g.inp, cf);
+            filter_a(&mut g.flt, p.mode, p.res, g.inp, cf, pt.s);
         }
-        g.phase = f32t(g.pitch as f64 + g.phase as f64);
+        g.phase = f32t(g.pitch as f64 * pt.r + g.phase as f64);
         let y = if self.b { g.flt.out } else { clip8(&mut g.flt.out, p.bias) };
         g.i += 1;
         if g.i == p.step_len {
@@ -1025,19 +1094,20 @@ impl Rec<'_> {
         y
     }
 
-    fn chirp(&self, ch: &Chirp, g: &mut Gen) -> f32 {
+    fn chirp(&self, ch: &Chirp, g: &mut Gen, r: f64) -> f32 {
         g.vel = if self.b { add_chop(g.vel, ch.vel_step) } else { f32t(g.vel as f64 + ch.vel_step) };
-        let x = 1.0 / g.vel as f64 + g.phase as f64;
+        let x = r / g.vel as f64 + g.phase as f64;
         g.phase = f32t(x);
         let o = f32t(rd(table(self.b, tab::SINE).unwrap(), ti(x) + 0x100) * g.gain as f64);
         if 0.0 < g.gain {
             g.gain = if self.b { add_chop(g.gain, ch.gain_step) } else { f32t(g.gain as f64 + ch.gain_step) };
         }
-        ti(o as f64).clamp(-128, 127) as f32
+        o.clamp(-128.0, 127.0)
     }
 }
 
-fn pad(p: &Pad, g: &mut Gen, e: u32) -> f32 {
+fn pad(p: &Pad, g: &mut Gen, e: u32, pt: Pitch) -> f32 {
+    let r = pt.r;
     let w = table(false, p.wave).unwrap();
     let sine = table(false, tab::SINE).unwrap();
     let over = p.overflow && e == 0;
@@ -1056,25 +1126,27 @@ fn pad(p: &Pad, g: &mut Gen, e: u32) -> f32 {
                 }
                 2 => {
                     let inp = (((lcg(&mut s.rng) >> p.noise_shift) as i64) * p.noise_scale as i64) as f32;
-                    filter_a_den(&mut s.flt, 3, p.vib_res, inp, p.vib_cut, vib_den);
+                    // the vibrato is time, not pitch: it does not follow
+                    filter_a_den(&mut s.flt, 3, p.vib_res, inp, p.vib_cut, vib_den, 1.0);
                     s.flt.out
                 }
                 _ => 0.0,
             };
             let t = f32t((1.0 + lv as f64) / 1000.0);
-            let x = s.k * (t as f64 + p.base as f64) * p.mul as f64 + s.phase as f64;
+            let x = s.k * (t as f64 + p.base as f64) * p.mul as f64 * r + s.phase as f64;
             s.phase = f32t(x);
             ti(x)
         } else {
             let t = f32t((k + 1) as f64 / p.div as f64);
-            ti(e as f64 * (t as f64 + p.base as f64)) * p.index_mul as i64
+            ti(g.b * (t as f64 + p.base as f64)) * p.index_mul as i64
         };
         if !over || k == n - 1 {
             acc = f32t(rd(w, idx) * p.gain as f64 + acc as f64);
         }
     }
+    g.b += r;
     if p.filter {
-        filter_a(&mut g.flt, p.post_mode, p.post_res, acc, g.cut);
+        filter_a(&mut g.flt, p.post_mode, p.post_res, acc, g.cut, pt.s);
         g.cut = f32t(g.cut as f64 + p.rise);
         clip8(&mut g.flt.out, 0)
     } else {
@@ -1087,20 +1159,21 @@ fn pad(p: &Pad, g: &mut Gen, e: u32) -> f32 {
 /// `k` = `(n / vib_n + 1)·vib_mul`.
 fn stack_phase(t: &StackT, sine: &[f32; TN], n: f64, k: f64, pos: u32, phase: f32) -> f32 {
     let i = (pos / (t.pos_div as u32 * n as u32)) as i64;
-    stack_step(t, f32t(rd(sine, i) / t.vib_div as f64 + k), phase)
+    stack_step(t, f32t(rd(sine, i) / t.vib_div as f64 + k) as f64, phase)
 }
 
 /// A filtered partial's phase after a step of `pitch`.
 #[inline]
-fn stack_step(t: &StackT, pitch: f32, phase: f32) -> f32 {
-    let mut ph = f32t(pitch as f64 + phase as f64);
+fn stack_step(t: &StackT, pitch: f64, phase: f32) -> f32 {
+    let mut ph = f32t(pitch + phase as f64);
     if ph > t.wrap_limit {
         ph = f32t(ph as f64 + t.wrap_sub as f64);
     }
     ph
 }
 
-fn stack(s: &Stack, g: &mut Gen, aux: Aux, pos: u32) -> f32 {
+fn stack(s: &Stack, g: &mut Gen, aux: Aux, pos: u32, pt: Pitch) -> f32 {
+    let r = pt.r;
     let sine = table(true, tab::SINE).unwrap();
     let mut acc = 0.0f32;
     let mut j = 0;
@@ -1114,7 +1187,7 @@ fn stack(s: &Stack, g: &mut Gen, aux: Aux, pos: u32) -> f32 {
                 let lv = f32t(rd(sine, ti(q.aux as f64)) * 0.0078125 * d + d);
                 q.aux = f32t(q.rate as f64 + q.aux as f64);
                 let c = f32t((1.0 + lv as f64) / t.lfo_div as f64);
-                let x = (c as f64 + t.add as f64) * q.k + q.phase as f64;
+                let x = (c as f64 + t.add as f64) * q.k * r + q.phase as f64;
                 q.phase = f32t(x);
                 acc = f32t(tb(ti(x)) * t.gain as f64 + acc as f64);
                 j += 1;
@@ -1131,14 +1204,14 @@ fn stack(s: &Stack, g: &mut Gen, aux: Aux, pos: u32) -> f32 {
         for &n in t.partials {
             let q = &mut g.parts[j];
             let x = f32t(tb(ti(q.phase as f64)) * gain);
-            filter_b_den(&mut q.flt, 0, t.res, x, t.cutoff, den);
+            filter_b_den(&mut q.flt, 0, t.res, x, t.cutoff, den, pt.s);
             // the vibrato pitch holds while its table index does (`pos / (pos_div·n)`): cached in `aux`/`rng`
             let i = pos / (t.pos_div as u32 * n as u32);
             if i != q.rng || pos == 0 {
                 q.rng = i;
                 q.aux = f32t(rd(sine, i as i64) / t.vib_div as f64 + q.k);
             }
-            q.phase = stack_step(t, q.aux, q.phase);
+            q.phase = stack_step(t, q.aux as f64 * r, q.phase);
             acc = f32t(acc as f64 + q.flt.out as f64);
             j += 1;
         }
@@ -1149,7 +1222,8 @@ fn stack(s: &Stack, g: &mut Gen, aux: Aux, pos: u32) -> f32 {
 /// The sine mix's reads: phase multiplier, gain, and whether the index is the exact product's integer part.
 const MIXES: [(f64, f64, bool); 4] = [(1.02, 0.2, true), (0.98, 0.33, true), (4.0, 0.45, false), (7.0, 0.6, false)];
 
-fn mix(m: &Mix, g: &mut Gen, c: u32, frames: u32) -> f32 {
+fn mix(m: &Mix, g: &mut Gen, c: u32, frames: u32, pt: Pitch) -> f32 {
+    let r = pt.r;
     if c + 1 >= frames {
         return 0.0;
     }
@@ -1164,18 +1238,21 @@ fn mix(m: &Mix, g: &mut Gen, c: u32, frames: u32) -> f32 {
         let t = (p - (s - bb)) + (a as f64 - bb);
         a = chop(s, t + e);
     }
-    g.phase = f32t(32.0 + g.phase as f64);
-    filter_b(&mut g.flt, 0, m.res, a, g.cut);
+    g.phase = f32t(32.0 * r + g.phase as f64);
+    filter_b(&mut g.flt, 0, m.res, a, g.cut, pt.s);
     if g.cut < 8.0 {
         g.cut = add_chop(g.cut, 0.0005);
     }
     f32t(g.flt.out as f64 * 0.5)
 }
 
-fn burst(b: &Burst, g: &mut Gen, aux: Aux, pos: u32) -> f32 {
+fn burst(b: &Burst, g: &mut Gen, aux: Aux, pos: u32, pt: Pitch) -> f32 {
+    let r = pt.r;
     if pos == 0 {
         return 0.0;
     }
+    g.b += r;
+    let at = ti(g.b);
     let mut y = 0.0;
     // a segment's last position is also the next one's first: that frame runs both, the later one wins
     while (g.k as usize) < b.segments() {
@@ -1189,8 +1266,8 @@ fn burst(b: &Burst, g: &mut Gen, aux: Aux, pos: u32) -> f32 {
             g.gain = g0;
         }
         g.gain = mul_chop(g.gain, 0.996);
-        let v = aux[(pos & 0x3ff) as usize];
-        filter_b(&mut g.flt, 2, b.res, f32t(v as f64 * g.gain as f64), cut);
+        let v = aux[(at & 0x3ff) as usize];
+        filter_b(&mut g.flt, 2, b.res, f32t(v as f64 * g.gain as f64), cut, pt.s);
         y = g.flt.out;
         if pos == end && (g.k as usize) + 1 < b.segments() {
             g.k += 1;
@@ -1242,10 +1319,10 @@ impl CombRun<'_> {
 pub const S: usize = 1024;
 pub const SNAPS: usize = 64;
 
-/// A record slot's per-voice state (design D4), from the pool: the record, its own table, the entry state, the running
-/// state, the snapshots, two blocks of 8-bit frames and the comb lines. A note-on does not touch the snapshots: they
-/// hold the one deterministic run from the entry state, valid up to the watermark, which only [`RecRun::reset`]
-/// clears.
+/// A record slot's per-voice state (design D4, D10), from the pool: the record, its own table, the entry state, the
+/// running state, the snapshots and the comb lines. A note-on does not touch the snapshots: they hold the run from
+/// the entry state, valid up to the watermark, which only [`RecRun::reset`] clears. Their time state (steps,
+/// envelopes, LFOs) does not depend on the pitch; their oscillator phases are the pitch they ran at.
 pub struct RecRun<'a> {
     pub rec: Rec<'a>,
     aux: &'a [f32],
@@ -1254,23 +1331,44 @@ pub struct RecRun<'a> {
     snaps: &'a mut [Gen],
     /// The highest valid snapshot (−1: none).
     mark: i32,
-    buf: &'a mut [i8],
-    /// Per block buffer: the block it holds (−1 none) and its valid frames `lo..hi` (offsets in the block).
-    tag: [i32; 2],
-    lo: [u32; 2],
-    hi: [u32; 2],
-    /// Backward: the block being filled ahead (the other buffer), its state and next offset.
-    fill: Option<(i32, Gen, u32)>,
     comb: CombRun<'a>,
-    /// The next call frame, the direction, and whether forward frames come from the running state (else from a block).
+    /// The next call frame.
     c: i64,
-    back: bool,
-    live: bool,
+    /// Call frames per output frame (the reference rate over the song rate), and the pitch replays run at.
+    pub tick: f64,
+    r: Pitch,
     /// Generator steps taken so far (tests, the budget measurement).
     pub steps: u64,
-    /// The state at the last forward note-on's frame off the snapshot grid (a loop's start): its later re-entries
-    /// replay nothing.
+    /// The state at the last note-on's frame off the snapshot grid (a loop's start): its later re-entries replay
+    /// nothing.
     anchor: Option<Gen>,
+    /// Playing backward (a ping-pong pass of a record without a comb, design D13).
+    back: bool,
+    /// Two blocks of `S` output values: block `k` (call frames `k·S..`) in `blocks[k % 2]`, valid over
+    /// `k·S + lo .. k·S + hi` (`at` its first frame, −1 none). Forward runs write what they play; a backward run reads
+    /// them reversed and fills the next lower block ahead (`fill`).
+    blocks: [&'a mut [f32]; 2],
+    meta: [Blk; 2],
+    /// The lower block being filled ahead of a backward run: its state and block start.
+    fill: Option<(Gen, i64)>,
+    /// Pitch 1 (time follow 1, design D15): the generator's values before the comb, call frames `0..known`, computed
+    /// once as runs first reach them (`front`: the state at `known`); every later note, turn and backward pass reads
+    /// them. Other pitches run live.
+    cache: &'a mut [f32],
+    known: u32,
+    front: Gen,
+}
+
+/// A block buffer's valid span ([`RecRun`]).
+#[derive(Clone, Copy, Debug)]
+struct Blk {
+    at: i64,
+    lo: usize,
+    hi: usize,
+}
+
+impl Blk {
+    const NONE: Blk = Blk { at: -1, lo: 0, hi: 0 };
 }
 
 /// Replay bursts across all runs (the budget measurement, design D4; `probe` builds only): per record kind, the
@@ -1297,35 +1395,47 @@ pub mod stats {
     }
 }
 
-/// Pool sizes of one record slot of one voice: snapshots, block bytes, comb floats.
-pub fn run_need(r: &Rec) -> (usize, usize, usize) {
-    (SNAPS, if r.comb.is_some() { 0 } else { 2 * S }, r.lines())
+/// Pool sizes of one record slot of one voice: snapshots, floats (comb lines, two blocks of `S`, then the pitch-1
+/// cache of `frames`).
+pub fn run_need(r: &Rec) -> (usize, usize) {
+    (SNAPS, r.lines() + 2 * S + r.frames as usize)
 }
 
 impl<'a> RecRun<'a> {
-    /// `aux` is the slot's own table ([`Rec::aux`], built once per slot), `snaps`/`buf`/`lines` this voice's pool
-    /// slices ([`run_need`]).
-    pub fn new(rec: Rec<'a>, aux: &'a [f32], snaps: &'a mut [Gen], buf: &'a mut [i8], lines: &'a mut [f32]) -> Self {
+    /// `aux` is the slot's own table ([`Rec::aux`], built once per slot), `snaps`/`lines` this voice's pool slices
+    /// ([`run_need`]).
+    pub fn new(rec: Rec<'a>, aux: &'a [f32], snaps: &'a mut [Gen], lines: &'a mut [f32]) -> Self {
         let entry = rec.entry();
+        let n = lines.len() - 2 * S - rec.frames as usize;
+        let (lines, rest) = lines.split_at_mut(n);
+        let (blocks, cache) = rest.split_at_mut(2 * S);
+        let (b0, b1) = blocks.split_at_mut(S);
         let mut r = RecRun {
-            rec, aux, entry, cur: entry, snaps, mark: -1, buf, tag: [-1; 2], lo: [0; 2], hi: [0; 2], fill: None,
-            comb: CombRun { lines, pos: 0 }, c: 0, back: false, live: true, steps: 0, anchor: None,
+            rec, aux, entry, cur: entry, snaps, mark: -1, comb: CombRun { lines, pos: 0 }, c: 0,
+            tick: rec.rate as f64 / 44_100.0, r: Pitch::ONE, steps: 0, anchor: None,
+            back: false, blocks: [b0, b1], meta: [Blk::NONE; 2], fill: None, cache, known: 0, front: entry,
         };
         r.reset();
         r
     }
 
-    /// A fresh load (`UInstrument::reset`): no snapshot, no block, empty comb lines, frame 0.
+    /// A fresh load (`UInstrument::reset`): no snapshot, empty comb lines, frame 0.
     pub fn reset(&mut self) {
         self.mark = -1;
         self.anchor = None;
-        self.tag = [-1; 2];
+        self.back = false;
+        self.meta = [Blk::NONE; 2];
         self.fill = None;
+        self.known = 0;
+        self.front = self.entry;
         self.comb.clear();
         self.cur = self.entry;
         self.c = self.rec.skip as i64;
-        self.back = false;
-        self.live = true;
+    }
+
+    /// The song rate (Hz): sets [`RecRun::tick`].
+    pub fn set_rate(&mut self, rate: f32) {
+        self.tick = self.rec.rate as f64 / rate as f64;
     }
 
     /// The valid snapshots (watermark + 1).
@@ -1333,18 +1443,9 @@ impl<'a> RecRun<'a> {
         (self.mark + 1) as usize
     }
 
-    fn blk(c: i64) -> (i32, usize, u32) {
-        let b = (c / S as i64) as i32;
-        (b, (b & 1) as usize, (c % S as i64) as u32)
-    }
-
-    fn buffered(&self, c: i64) -> bool {
-        let (b, k, o) = Self::blk(c);
-        self.tag[k] == b && (self.lo[k]..self.hi[k]).contains(&o)
-    }
-
-    /// The generator's state at call frame `c` (0 ≤ c ≤ frames): from the nearest valid snapshot at or below it (or the
-    /// entry state), stepped forward, writing the snapshots it passes. Returns the steps taken.
+    /// The generator's state at call frame `c` (0 ≤ c ≤ frames): from the nearest valid snapshot or anchor at or
+    /// below it (or the entry state), stepped forward at the last pitch, writing the snapshots it passes. Returns the
+    /// steps taken.
     fn state_at(&mut self, c: i64, mut g: Gen) -> (Gen, usize) {
         let want = (c / S as i64) as i32;
         let s = want.min(self.mark);
@@ -1359,7 +1460,7 @@ impl<'a> RecRun<'a> {
         let mut n = 0;
         while (g.c as i64) < c {
             self.snap(&g);
-            self.rec.step(&mut g, self.aux);
+            self.rec.step(&mut g, self.aux, self.r);
             n += 1;
         }
         self.steps += n as u64;
@@ -1376,193 +1477,170 @@ impl<'a> RecRun<'a> {
         }
     }
 
-    /// Fills block `b` into its buffer from a state at or before its start (a fallback burst, or a paced fill's rest).
-    fn fill_block(&mut self, b: i32) -> usize {
-        let (g, n) = self.state_at(b as i64 * S as i64, self.entry);
-        let mut f = (b, g, 0);
-        n + self.fill_steps(&mut f, S as u32)
-    }
-
-    /// Up to `n` steps of a fill; marks the block valid as it goes.
-    fn fill_steps(&mut self, f: &mut (i32, Gen, u32), n: u32) -> usize {
-        let (b, ref mut g, ref mut at) = *f;
-        let k = (b & 1) as usize;
-        if self.tag[k] != b {
-            self.tag[k] = b;
-            (self.lo[k], self.hi[k]) = (0, 0);
-        }
-        let end = (S as u32).min(self.rec.frames.saturating_sub(b as u32 * S as u32));
-        let mut done = 0;
-        while *at < end && done < n {
-            self.snap(g);
-            let y = self.rec.byte(self.rec.step(g, self.aux));
-            self.buf[k * S + *at as usize] = y;
-            self.steps += 1;
-            *at += 1;
-            self.hi[k] = *at;
-            done += 1;
-        }
-        done as usize
-    }
-
-    /// A non-legato note-on at XM frame `start` (design D4): forwards, or backwards when `back` is set. A comb record
-    /// never runs backward: the byte means its delay lines keep running (a loop re-entry, D9); otherwise they clear.
-    /// Returns the replay steps it took (0 for a note-on from frame 0 or a turn).
-    pub fn start(&mut self, start: i64, back: bool) -> usize {
+    /// A non-legato note-on at XM frame `start` at pitch `r` (design D4, D10, D13). The backward byte: a record
+    /// without a comb plays backward from there (a ping-pong pass: the blocks the forward pass wrote, reversed); a
+    /// comb record plays forward and keeps its delay lines running (a loop re-entry, D9), which otherwise clear.
+    /// Returns the replay steps it took (0 for a note-on from frame 0 or a turn on written blocks).
+    pub fn start(&mut self, start: i64, back: bool, r: impl Into<Pitch>) -> usize {
         let s0 = self.steps;
-        let n = self.start_(start, back);
+        self.r = r.into();
+        let c = start.max(0) + self.rec.skip as i64;
+        self.c = c;
+        self.fill = None;
+        self.back = back && self.rec.comb.is_none();
+        if self.back {
+            return 0;
+        }
+        if !back {
+            self.comb.clear();
+        }
+        if self.r.is_one() {
+            // the cache: nothing to replay (a seek past `known` computes the frames between once)
+            return 0;
+        }
+        let mut n = 0;
+        if (0..=self.rec.frames as i64).contains(&c) {
+            let (g, k) = self.state_at(c, self.cur);
+            self.cur = g;
+            self.anchor = Some(g);
+            n = k;
+        } else if c < 0 {
+            self.cur = self.entry;
+        }
         #[cfg(feature = "probe")]
         stats::start(self.rec.kind, self.steps - s0);
         let _ = s0;
         n
     }
 
-    fn start_(&mut self, start: i64, back: bool) -> usize {
-        let c = start.max(0) + self.rec.skip as i64;
-        self.c = c;
-        self.fill = None;
-        if self.rec.comb.is_some() {
-            if !back {
-                self.comb.clear();
-            }
-            self.back = false;
-            self.live = true;
-            if !(0..=self.rec.frames as i64).contains(&c) {
-                return 0;
-            }
-            let (g, n) = self.state_at(c, self.cur);
-            self.cur = g;
-            self.anchor = Some(g);
-            return n;
-        }
-        self.back = back;
-        if c < 0 || c >= self.rec.frames as i64 {
-            self.live = !back;
-            if !back && c < 0 {
-                self.cur = self.entry;
-            }
-            return 0;
-        }
-        if back {
-            return self.reach(c);
-        }
-        if self.buffered(c) {
-            self.live = false;
-            return 0;
-        }
-        self.live = true;
-        let (g, n) = self.state_at(c, self.cur);
-        self.cur = g;
-        self.anchor = Some(g);
-        n
-    }
-
-    /// The next frame (output scale: the 8-bit value / 128); the frame index moves one frame in the run's direction
-    /// (backwards it holds at XM frame 0).
-    pub fn next(&mut self) -> f32 {
+    /// The next frame at pitch `r` (output scale, [`Rec::value`]); the frame index moves on one call frame (back one
+    /// when playing backward).
+    pub fn next(&mut self, r: impl Into<Pitch>) -> f32 {
         let s0 = self.steps;
-        let y = self.next_();
-        #[cfg(feature = "probe")]
-        stats::frame(self.rec.kind, self.steps - s0);
-        let _ = s0;
-        y
-    }
-
-    fn next_(&mut self) -> f32 {
-        let c = self.c;
-        let frames = self.rec.frames as i64;
+        let r = r.into();
+        self.r = r;
+        if r.is_one() {
+            return self.next_cached();
+        }
         if self.back {
-            if c > self.rec.skip as i64 {
-                self.c -= 1;
-            }
-            if c < 0 || c >= frames {
-                return 0.0;
-            }
-            self.reach(c);
-            let (b, k, o) = Self::blk(c);
-            let y = self.buf[k * S + o as usize];
-            // fill the block below while this one plays, paced over the frames left in it
-            if b > 0 {
-                let want = b - 1;
-                if self.fill.map_or(true, |f| f.0 != want) {
-                    self.fill = if self.tag[(want & 1) as usize] == want && self.lo[(want & 1) as usize] == 0 && self.hi[(want & 1) as usize] == S as u32 {
-                        None
-                    } else if want <= self.mark {
-                        Some((want, self.snaps[want as usize], 0))
-                    } else {
-                        let (g, _) = self.state_at(want as i64 * S as i64, self.entry);
-                        Some((want, g, 0))
-                    };
-                    if let Some((w, _, _)) = self.fill {
-                        let kk = (w & 1) as usize;
-                        self.tag[kk] = w;
-                        (self.lo[kk], self.hi[kk]) = (0, 0);
-                    }
-                }
-                if let Some(mut f) = self.fill {
-                    let left = S as u32 - f.2;
-                    let per = left.div_ceil(o + 1);
-                    self.fill_steps(&mut f, per);
-                    self.fill = (f.2 < S as u32).then_some(f);
-                }
-            }
-            return y as f32 * (1.0 / 128.0);
+            return self.next_back();
         }
+        let c = self.c;
         self.c += 1;
-        if c < 0 || c >= frames {
+        if c < 0 || c >= self.rec.frames as i64 {
             return 0.0;
-        }
-        if !self.live {
-            if self.buffered(c) {
-                let (_, k, o) = Self::blk(c);
-                return self.buf[k * S + o as usize] as f32 * (1.0 / 128.0);
-            }
-            self.live = true;
         }
         if self.cur.c as i64 != c {
             let (g, _) = self.state_at(c, self.cur);
             self.cur = g;
         }
-        self.produce() as f32 * (1.0 / 128.0)
-    }
-
-    /// Makes frame `c` buffered for a backward run: a turn a few frames past the last forward frame (the loop end,
-    /// rounded by the byte contract) runs the live state on to it in the same block; otherwise the block is filled
-    /// from its snapshot (the fallback). Returns the steps taken.
-    fn reach(&mut self, c: i64) -> usize {
-        if self.buffered(c) {
-            return 0;
-        }
-        let at = self.cur.c as i64;
-        if at <= c && Self::blk(at).0 == Self::blk(c).0 && self.buffered(at - 1) {
-            let s0 = self.steps;
-            while (self.cur.c as i64) <= c {
-                self.produce();
-            }
-            return (self.steps - s0) as usize;
-        }
-        self.fill_block(Self::blk(c).0)
-    }
-
-    /// The live frame at `cur.c`, written into its block; `cur` moves on.
-    fn produce(&mut self) -> i8 {
-        let c = self.cur.c as i64;
         if c as usize % S == 0 {
             let g = self.cur;
             self.snap(&g);
         }
-        let y = self.rec.frame(&mut self.cur, &mut self.comb, self.aux);
+        let y = self.rec.frame(&mut self.cur, &mut self.comb, self.aux, r);
         self.steps += 1;
-        if self.rec.comb.is_none() {
-            let (b, k, o) = Self::blk(c);
-            if self.tag[k] != b || o != self.hi[k] {
-                self.tag[k] = b;
-                (self.lo[k], self.hi[k]) = (o, o);
-            }
-            self.buf[k * S + o as usize] = y;
-            self.hi[k] = o + 1;
+        #[cfg(feature = "probe")]
+        stats::frame(self.rec.kind, self.steps - s0);
+        let _ = s0;
+        let v = self.rec.value(y);
+        self.keep(c, v);
+        v
+    }
+
+    /// The pre-comb value at call frame `c` (0 ≤ c < frames) at pitch 1: cached, or computed up to `c` from `front`
+    /// (writing the snapshots it passes).
+    fn pre(&mut self, c: u32) -> f32 {
+        while self.known <= c {
+            let g = self.front;
+            self.snap(&g);
+            let v = self.rec.step(&mut self.front, self.aux, Pitch::ONE);
+            self.steps += 1;
+            self.cache[self.known as usize] = v;
+            self.known += 1;
         }
-        y
+        self.cache[c as usize]
+    }
+
+    /// The next frame at pitch 1 (design D15): the cached value, forward or backward, through the comb.
+    fn next_cached(&mut self) -> f32 {
+        let c = self.c;
+        self.c += if self.back { -1 } else { 1 };
+        if c < 0 || c >= self.rec.frames as i64 {
+            return 0.0;
+        }
+        let v = self.pre(c as u32);
+        let y = match &self.rec.comb {
+            Some(cb) => self.comb.step(cb, v),
+            None => v,
+        };
+        self.rec.value(y)
+    }
+
+    /// Writes the value at call frame `c` into its block (a forward run, in order).
+    fn keep(&mut self, c: i64, v: f32) {
+        let (at, i) = (c - c % S as i64, (c / S as i64) as usize % 2);
+        let off = (c - at) as usize;
+        let m = &mut self.meta[i];
+        if m.at != at || m.hi != off {
+            *m = Blk { at, lo: off, hi: off };
+            if self.fill.is_some_and(|f| f.1 == at) {
+                self.fill = None;
+            }
+        }
+        self.blocks[i][off] = v;
+        m.hi = off + 1;
+    }
+
+    /// Fills block `at` from its start to `upto` (exclusive, block offsets) at the run's pitch: `fill` goes on, or
+    /// starts at the block's state.
+    fn fill_to(&mut self, at: i64, upto: usize) {
+        let i = (at / S as i64) as usize % 2;
+        let end = (self.rec.frames as i64 - at).clamp(0, S as i64) as usize;
+        let upto = upto.min(end);
+        let (mut g, done) = match self.fill {
+            Some((g, a)) if a == at && self.meta[i].at == at && self.meta[i].lo == 0 => (g, self.meta[i].hi),
+            _ => {
+                let (g, _) = self.state_at(at, self.cur);
+                self.meta[i] = Blk { at, lo: 0, hi: 0 };
+                (g, 0)
+            }
+        };
+        for off in done..upto {
+            let y = self.rec.frame(&mut g, &mut self.comb, self.aux, self.r);
+            self.steps += 1;
+            self.blocks[i][off] = self.rec.value(y);
+        }
+        self.meta[i].hi = self.meta[i].hi.max(upto);
+        self.fill = Some((g, at));
+    }
+
+    /// The next frame of a backward run: the value at call frame `c` from its block (filled at once when missing),
+    /// and two steps of the lower block's fill.
+    fn next_back(&mut self) -> f32 {
+        let c = self.c;
+        self.c -= 1;
+        if c < 0 || c >= self.rec.frames as i64 {
+            return 0.0;
+        }
+        let (at, i) = (c - c % S as i64, (c / S as i64) as usize % 2);
+        let off = (c - at) as usize;
+        let m = self.meta[i];
+        if !(m.at == at && m.lo <= off && off < m.hi) {
+            self.fill_to(at, off + 1);
+        }
+        let v = self.blocks[i][off];
+        // ahead: the block below, two steps per frame (done before this block is)
+        let below = at - S as i64;
+        if below >= 0 {
+            let j = (below / S as i64) as usize % 2;
+            let mb = self.meta[j];
+            if !(mb.at == below && mb.lo == 0 && mb.hi == S) {
+                let have = if mb.at == below && mb.lo == 0 && self.fill.is_some_and(|f| f.1 == below) { mb.hi } else { 0 };
+                self.fill_to(below, have + 2);
+            }
+        }
+        v
     }
 }
 

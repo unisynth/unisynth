@@ -102,8 +102,12 @@ pub trait Engine: Sync {
     }
     /// The record a record engine type plays (change add-poespack-softsynth, design D6): appended to the chunk's sample
     /// section with the v3 type, slot 1's raw sample index naming it.
-    fn record(&self, _params: &Value) -> Option<Vec<u8>> {
+    fn record(&self, _params: &Value, _rate: f64) -> Option<Vec<u8>> {
         None
+    }
+    /// The generator runs at a reference rate (design D10 of add-poespack-softsynth): see `Source::reference_rate`.
+    fn reference_rate(&self) -> bool {
+        false
     }
     /// The instrument values playing the sample at phrase clock `clock` (Hz: sample frames per second at the
     /// track's class, `cauldron::R` × its ratio; bend and transpose carry the rest, as the clocked playback rate).
@@ -364,9 +368,12 @@ impl crate::xm::convert::Source for GenSource<'_> {
     fn v3_type(&self, key: usize) -> Option<usize> {
         self.gens[key].1.v3_type()
     }
-    fn record(&self, key: usize) -> Option<Vec<u8>> {
+    fn record(&self, key: usize, rate: f64) -> Option<Vec<u8>> {
         let (g, e) = self.gens[key];
-        e.record(&g.params)
+        e.record(&g.params, rate)
+    }
+    fn reference_rate(&self, key: usize) -> bool {
+        self.gens[key].1.reference_rate()
     }
     fn post_levels(&self) -> bool {
         false

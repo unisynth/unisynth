@@ -1,14 +1,15 @@
 //! Record engine types in the voice (change add-poespack-softsynth): the record named by the raw sample index, the
-//! chunk's record rules, the clock from the slot pitch, the note-on bytes, voice level (design D7.2).
+//! chunk's record rules, the generator at its reference rate and the slot pitch as its pitch (design D10), the
+//! note-on bytes, voice level (design D7.2).
 
 use super::{on, render, with_ins, Ev, UInstrument};
-use crate::osc::record::tests::{phrase, run};
+use crate::osc::record::tests::{phrase, run_at};
 use crate::osc::record::{kind, Rec};
 use crate::params::{e, env, o, osc, osc_type, smp_index, DEFAULTS};
 use synth_core::device::Device;
 use synth_core::mix::LoadError;
 
-/// One engine frame per output frame at note 60 (as the engine types' test).
+/// The song rate: one call frame per output frame (the test records' reference rate, as the engine types' test).
 const RATE: f64 = 256.0 * 261.625_565_300_598_6 * (1.0 - 1e-6);
 
 fn patch(ty: usize, index: f32, edits: &[(usize, f32)], entries: &[&[u8]]) -> Vec<u8> {
@@ -27,21 +28,24 @@ fn rec() -> Vec<u8> {
     phrase(false, 4, 1500)
 }
 
+/// Plays the test record; time follow 0 (the fixed time base, D10) unless `edits` set it.
 fn play(edits: &[(usize, f32)], evs: &[Ev], n: usize) -> Vec<f32> {
     let r = rec();
-    with_ins(&patch(osc_type::PHRASE_VOICE, 1.0, edits, &[&r]), RATE, |ins| render(ins, RATE, evs, n, 512)).0
+    let mut all = vec![(osc(0, o::SHAPE + crate::params::shape::REC_TIME_FOLLOW), 0.0)];
+    all.extend_from_slice(edits);
+    with_ins(&patch(osc_type::PHRASE_VOICE, 1.0, &all, &[&r]), RATE, |ins| render(ins, RATE, evs, n, 512)).0
 }
 
-/// The record's XM frames from `start`, forward or backward (output scale).
-fn frames(start: usize, back: bool, n: usize) -> Vec<f32> {
+/// The record's XM frames from `start` at pitch `pitch` (output scale).
+fn frames(start: usize, pitch: f64, n: usize) -> Vec<f32> {
     let r = rec();
     let p = Rec::parse(&r, kind::PHRASE).unwrap();
-    let all = run(&p, p.frames as usize);
+    let all = run_at(&p, p.frames as usize, pitch);
     let at = |i: i64| {
         let c = i + p.skip as i64;
-        if (0..p.frames as i64).contains(&c) { all[c as usize] as f32 / 128.0 } else { 0.0 }
+        if (0..p.frames as i64).contains(&c) { p.value(all[c as usize]) } else { 0.0 }
     };
-    (0..n as i64).map(|k| if back { at((start as i64 - k).max(0)) } else { at(start as i64 + k) }).collect()
+    (0..n as i64).map(|k| at(start as i64 + k)).collect()
 }
 
 fn bytes(hi: u8, lo: u8, back: bool) -> Vec<(usize, f32)> {
@@ -63,28 +67,49 @@ fn delayed(out: &[f32], want: &[f32], delay: usize, tol: f32) {
 #[test]
 fn at_one_engine_frame_per_output_frame_the_slot_is_the_record_two_frames_late() {
     let out = play(&[], &[on(0, 60)], 3000);
-    delayed(&out, &frames(0, false, 3000), 2, 2e-3);
+    delayed(&out, &frames(0, 1.0, 3000), 2, 2e-3);
 }
 
 #[test]
-fn speed_follows_pitch() {
-    let low = play(&[], &[on(0, 60)], 2400);
-    let high = play(&[], &[on(0, 72)], 1200);
-    for n in FADE..1190 {
-        assert!((high[n] - low[2 * n + 1]).abs() < 2e-3, "frame {n}: {} vs {}", high[n], low[2 * n + 1]);
-    }
+fn the_note_is_the_generators_pitch_and_the_timing_stays() {
+    // note 72: the generator at pitch 2, still one call frame per output frame
+    let high = play(&[], &[on(0, 72)], 3000);
+    // the clock sits 1e-6 over one call frame: at pitch 2 the resampler's 0.003-frame drift shows more
+    delayed(&high, &frames(0, 2.0, 3000), 2, 5e-3);
+    // the slot's own tuning is pitch too: an octave down
+    let low = play(&[(osc(0, o::OCTAVE), 0.4)], &[on(0, 60)], 3000);
+    let want = frames(0, 0.5, 3000);
+    assert_ne!(want, frames(0, 1.0, 3000));
+    delayed(&low, &want, 2, 5e-3);
+}
+
+#[test]
+fn key_follow_is_shape_0() {
+    use crate::osc::record::Pitch;
+    let r = rec();
+    let p = Rec::parse(&r, kind::PHRASE).unwrap();
+    let want = |pt: Pitch| {
+        let all = run_at(&p, p.frames as usize, pt);
+        (0..3000i64).map(|k| { let c = k + p.skip as i64; if (0..p.frames as i64).contains(&c) { p.value(all[c as usize]) } else { 0.0 } }).collect::<Vec<f32>>()
+    };
+    let shape0 = |v: f32| vec![(osc(0, o::SHAPE + crate::params::shape::REC_KEY_FOLLOW), v)];
+    let full = play(&shape0(1.0), &[on(0, 72)], 3000);
+    let none = play(&shape0(0.0), &[on(0, 72)], 3000);
+    let (wf, wn) = (want(Pitch { r: 2.0, s: 2.0 }), want(Pitch { r: 2.0, s: 1.0 }));
+    assert_ne!(wf, wn);
+    delayed(&full, &wf, 2, 5e-3);
+    delayed(&none, &wn, 2, 5e-3);
 }
 
 #[test]
 fn the_start_and_backward_bytes() {
     let out = play(&bytes(1, 3, false), &[on(0, 60)], 800);
-    delayed(&out, &frames(4096 + 48, false, 800), 2, 2e-3);
-    let out = play(&bytes(0, 200, true), &[on(0, 60)], 3300);
-    let want = frames(3200, true, 3300);
-    assert!(want[0] != want[100]);
-    // the clock sits 1e-6 under one frame: over 3000 frames the resampler's phase drifts 0.003 frames (D7.2: a
-    // backward pass is exact at engine-frame level, `osc::record` tests)
-    delayed(&out, &want, 2, 3e-3);
+    delayed(&out, &frames(4096 + 48, 1.0, 800), 2, 2e-3);
+    // the backward byte plays backward from there (design D13)
+    let out = play(&bytes(0, 200, true), &[on(0, 60)], 1300);
+    let mut rev = frames(3200 - 1299, 1.0, 1300);
+    rev.reverse();
+    delayed(&out, &rev, 2, 2e-3);
 }
 
 #[test]
@@ -155,4 +180,26 @@ fn a_reset_clears_the_watermark() {
         ins.reset();
         assert_eq!(marks(ins), 0);
     });
+}
+
+#[test]
+fn time_follow_is_shape_1() {
+    // design D14: at time follow 1 the clock follows the pitch and the generator runs at pitch 1 (the original's
+    // arithmetic): an octave down plays the pitch-1 frames at half speed; at 0 the clock stays (D10)
+    use crate::osc::record::Pitch;
+    let (tick, p) = crate::osc::record_clock(0.75, (2.0 * 0.75 / crate::osc::engine::FRAMES_PER_CYCLE) as f32, 1.0, 1.0);
+    assert_eq!((tick, p.r, p.s), (1.5, 1.0, 1.0));
+    let (tick, p) = crate::osc::record_clock(0.75, (2.0 * 0.75 / crate::osc::engine::FRAMES_PER_CYCLE) as f32, 1.0, 0.0);
+    assert_eq!(tick, 0.75);
+    assert!((p.r - 2.0).abs() < 1e-6 && (p.s - 2.0).abs() < 1e-6);
+    let _ = Pitch::ONE;
+    let shape1 = |v: f32| vec![(osc(0, o::SHAPE + crate::params::shape::REC_TIME_FOLLOW), v), (osc(0, o::OCTAVE), 0.4)];
+    // the gate of step 1 closes at call frame 900: at 1800 output frames when the clock follows, at 900 when not
+    let e = |y: &[f32], s: usize| y[s..s + 150].iter().map(|v| v * v).sum::<f32>();
+    let low = play(&shape1(1.0), &[on(0, 60)], 4000);
+    assert!(e(&low, 1500) > 10.0 * e(&low, 2700), "follows: still open at 1500, closed by 2700");
+    assert!(e(&low, 1000) > 0.1 * e(&low, 500), "follows: not closed at 1000");
+    let fixed = play(&shape1(0.0), &[on(0, 60)], 4000);
+    assert!(e(&fixed, 700) > 10.0 * e(&fixed, 1250), "fixed: closed by 1250 (step 2 at 1500)");
+    delayed(&fixed, &frames(0, 0.5, 4000), 2, 5e-3);
 }

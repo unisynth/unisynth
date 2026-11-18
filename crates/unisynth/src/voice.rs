@@ -1388,7 +1388,9 @@ impl<'a, 'c> PoolVoice<NoteCx<'c>> for Voice<'a> {
             if let Some(run) = self.rec[i].as_deref_mut() {
                 let f = |fld: usize| sh.p[pm::osc(i, fld)];
                 let (start, back) = osc::engine::start_of(f(pm::o::TRACKING), f(pm::o::PM_OUT), f(pm::o::FEEDBACK));
-                run.start(start, back);
+                run.set_rate(sh.rate);
+                let (_, pitch) = osc::record_clock(run.tick, t.slot[i].inc, t.slot[i].wf, t.slot[i].pw);
+                run.start(start, back, pitch);
                 self.slots[i].clk.h = [0.0; 4];
                 self.slots[i].clk.frac = 0.0;
             }

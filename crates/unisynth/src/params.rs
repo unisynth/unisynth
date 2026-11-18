@@ -283,6 +283,13 @@ pub mod shape {
     pub const DRUM_ENV: usize = 6;
     pub const DRUM_SLOPE: usize = 7;
     pub const DRUM_CURVE: usize = 8;
+    /// Record types (change add-poespack-softsynth, design D10): key-follow `p` (0..1): the generator's filters follow
+    /// the pitch `r` as `r^p` (0: they stay at the reference rate; 1: as the original's resampled sample).
+    pub const REC_KEY_FOLLOW: usize = 0;
+    /// Record types (design D14): time follow `q` (0..1): the run's clock follows the pitch `r` as `r^q` (its steps,
+    /// sweeps, gates and loop turns too; 1: the original's sample at the note's speed, unrounded), the generator's own
+    /// pitch is the rest, `r^(1−q)` (0: a fixed time base, only the oscillators move, D10).
+    pub const REC_TIME_FOLLOW: usize = 1;
 }
 
 /// Noise group.

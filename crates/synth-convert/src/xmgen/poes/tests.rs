@@ -16,7 +16,7 @@ fn every_committed_record_encodes() {
         let mut n = 0;
         for e in map(intro).samples {
             if let Some(g) = e.generated {
-                encode(&g.engine, &g.params).unwrap_or_else(|err| panic!("{intro} instrument {}: {err}", e.instrument));
+                encode(&g.engine, &g.params, crate::cauldron::R).unwrap_or_else(|err| panic!("{intro} instrument {}: {err}", e.instrument));
                 n += 1;
             }
         }
@@ -30,10 +30,10 @@ fn errors_name_the_field() {
     let g = m.samples.iter().find_map(|e| e.generated.clone().filter(|g| g.engine == "phrase-voice")).unwrap();
     let mut p = g.params.clone();
     p["track"][20] = 101.into();
-    assert_eq!(encode("phrase-voice", &p).unwrap_err(), "`params.track[20]` is not an integer in 0..=100");
+    assert_eq!(encode("phrase-voice", &p, crate::cauldron::R).unwrap_err(), "`params.track[20]` is not an integer in 0..=100");
     let mut p = g.params.clone();
     p["state"].as_object_mut().unwrap().remove("rng");
-    assert!(encode("phrase-voice", &p).unwrap_err().contains("params.state.rng"));
+    assert!(encode("phrase-voice", &p, crate::cauldron::R).unwrap_err().contains("params.state.rng"));
 }
 
 /// Frame-level parity (design D7.1): each record against the executable's samples (`$ZENEKK_DIR/xm-gen/<intro>.
@@ -52,7 +52,7 @@ fn records_match_the_originals_frames() {
         let xm = crate::xm::parse(&std::fs::read(dir.join(format!("{intro}.reference.xm"))).unwrap()).unwrap();
         for e in map(intro).samples {
             let Some(g) = e.generated else { continue };
-            let bytes = encode(&g.engine, &g.params).unwrap();
+            let bytes = encode(&g.engine, &g.params, crate::cauldron::R).unwrap();
             let r = Rec::parse(&bytes, kind_of(&g.engine).unwrap()).unwrap();
             let mut aux = vec![0.0f32; AUX_LEN];
             r.aux(&mut aux);
@@ -62,8 +62,8 @@ fn records_match_the_originals_frames() {
             let (mut vals, mut outs) = (vec![], vec![]);
             for _ in 0..r.frames {
                 let mut s2 = st;
-                vals.push(r.step(&mut s2, &aux));
-                outs.push(r.frame(&mut st, &mut comb, &aux) as f64);
+                vals.push(r.step(&mut s2, &aux, 1.0));
+                outs.push(r.byte(r.frame(&mut st, &mut comb, &aux, 1.0)) as f64);
             }
             let (got, want): (Vec<f64>, Vec<f64>) = if r.comb.is_some() {
                 let f = std::fs::read(dir.join(format!("precomb/{intro}-ins{:02}.f32", e.instrument))).unwrap();
@@ -120,13 +120,33 @@ fn the_converted_quad_songs_load_with_their_records() {
                 }
             }
             if let Some((kind, body)) = ch.record_of(0) {
-                assert!(unisynth::osc::record::Rec::parse(body, kind).is_ok());
+                let v = ch.values();
+                assert_eq!(v[unisynth::params::osc(0, unisynth::params::o::SHAPE + unisynth::params::shape::REC_KEY_FOLLOW)], 1.0, "{intro}: key-follow 1");
+                assert_eq!(v[unisynth::params::osc(0, unisynth::params::o::SHAPE + unisynth::params::shape::REC_TIME_FOLLOW)], 1.0, "{intro}: time follow 1");
+                // the reference rate is a playback rate of the song (8363 Hz × 2^(n/12) with the finetune, D10)
+                let r = unisynth::osc::record::Rec::parse(body, kind).unwrap();
+                assert!((2000.0..200_000.0).contains(&r.rate), "{intro}: rate {}", r.rate);
             }
         }
         assert_eq!(gsm, c.tracks.1, "{intro}: GSM entries are the stored samples' tracks ({stored} samples)");
         assert!(records >= if intro == "quad-theta" { 23 } else { 31 }, "{intro}: {records} records");
         assert!(synth_core::mix::Song::parse(&blob).is_ok(), "{intro}: the song parses");
     }
+}
+
+#[test]
+fn a_ping_pong_pass_plays_backward() {
+    // design D13: a record without a comb (Theta's pad) is seekable, its backward pass a backward note at its top
+    use crate::cauldron::PEv;
+    use crate::xmgen::Engine;
+    let m = map("quad-theta");
+    let g = m.samples.iter().find_map(|e| e.generated.clone().filter(|g| g.engine == "additive-pad")).unwrap();
+    let e = ENGINES.iter().find(|e| e.id == g.engine).unwrap();
+    assert!(e.seekable(&g.params));
+    let seg = |t0, t1, x0, x1| crate::cauldron::import::Seg { t0, t1, x0, x1 };
+    let path = crate::cauldron::import::Path { segs: vec![seg(0.0, 100.0, 0.0, 4800.0), seg(100.0, 150.0, 4800.0, 2400.0)], end: 150.0, pieces: vec![], backward: 50.0 };
+    let gens: Vec<_> = e.events(&g.params, 1.0, &path).into_iter().filter_map(|v| if let PEv::Gen { hi, lo, back } = v.what { Some((v.at, hi, lo, back)) } else { None }).collect();
+    assert_eq!(gens, vec![(0.0, 0, 0, 0), (100.0, 1, 44, 255)], "4800 = 1·4096 + 44·16");
 }
 
 #[test]
@@ -156,7 +176,7 @@ fn zz_bench_records() {
     for intro in ["quad-theta", "quad-pure"] {
         for e in map(intro).samples {
             let Some(g) = e.generated else { continue };
-            let bytes = encode(&g.engine, &g.params).unwrap();
+            let bytes = encode(&g.engine, &g.params, crate::cauldron::R).unwrap();
             let r = Rec::parse(&bytes, kind_of(&g.engine).unwrap()).unwrap();
             let mut aux = vec![0.0f32; AUX_LEN];
             r.aux(&mut aux);
@@ -166,10 +186,94 @@ fn zz_bench_records() {
             let t = std::time::Instant::now();
             let mut s = 0.0f32;
             for _ in 0..r.frames {
-                s += r.step(&mut st, &aux);
+                s += r.step(&mut st, &aux, 1.0);
             }
             let d = t.elapsed();
             eprintln!("{intro} {:2} {:13} entry {:8.3} ms  {:7.1} ns/frame {s}", e.instrument, g.engine, te.as_secs_f64() * 1e3, d.as_secs_f64() * 1e9 / r.frames as f64);
         }
     }
+}
+
+/// Spec "Record reference rate" (D10, D14): the reference is the rate held longest; each note is timed at its own
+/// rate (time follow 1: an octave up lasts half as long, as the original's sample).
+#[test]
+fn the_reference_rate_is_the_longest_held_and_notes_keep_their_own_timing() {
+    use crate::xm::{Cell, Env, Instrument, Pattern, Sample, Xm};
+    let m = map("quad-theta");
+    let e = m.samples.iter().find(|e| e.generated.as_ref().is_some_and(|g| g.engine == "sine-chirp")).unwrap();
+    let g = e.generated.clone().unwrap();
+    let len = g.length as usize;
+    let s = Sample { name: "c".into(), loop_start: 0, loop_len: 0, volume: 64, finetune: 0, loop_kind: 0, bits16: false, pan: 128, relative: 0, data: vec![0; len] };
+    let ins = Instrument { name: "i".into(), keymap: [0; 96], vol_env: Env::default(), pan_env: Env::default(), vibrato: [0; 4], fadeout: 0, samples: vec![s] };
+    // C-5 three times, C-6 once
+    let note = |n: u8| Cell { note: n, instrument: 1, ..Cell::default() };
+    let mut rows = vec![];
+    for n in [61, 61, 61, 73] {
+        rows.push(note(n));
+        rows.extend((0..15).map(|_| Cell::default()));
+    }
+    let x = Xm { name: "t".into(), channels: 1, restart: 0, linear: true, speed: 6, bpm: 125, order: vec![0], patterns: vec![Pattern { rows: rows.len() as u16, cells: rows }], instruments: vec![ins], mix: Default::default() };
+    let map = crate::xmgen::Map { intro: "t".into(), samples: vec![crate::xmgen::Entry { instrument: 1, sample: 0, generated: Some(g) }] };
+    let src = crate::xmgen::GenSource::new(&map, &x).unwrap();
+    let r = crate::xm::replay::replay(&x, 44100).unwrap();
+    use crate::xm::convert::Source;
+    let ids = src.ids(&x).unwrap();
+    let refs = crate::xm::convert::reference_rates(&src, &r, &ids);
+    let c5 = 2.0 * 8363.0;
+    assert!((refs[&0] - c5).abs() < 0.01, "{refs:?}");
+    // the converted song: every note lasts the sample's frames at its own rate
+    let conv = crate::xm::convert::convert(&src, &x, 44100, crate::cauldron::import::Options::default()).unwrap();
+    let song = crate::model::SongM::read(&conv.song.write().unwrap()).unwrap();
+    let at = |hz: f64| len as f64 / hz * 44100.0;
+    let mut lens = vec![];
+    for t in &song.tracks {
+        let mut at = 0i64;
+        for &(d, _, v) in &song.lanes[t.lane] {
+            at += d as i64;
+            if v.is_none() {
+                lens.push(d as f64);
+            }
+        }
+        let _ = at;
+    }
+    lens.sort_by(f64::total_cmp);
+    assert_eq!(lens.len(), 4, "{lens:?}");
+    let want = [at(2.0 * c5), at(c5), at(c5), at(c5)];
+    assert!(lens.iter().zip(want).all(|(&l, w)| (l - w).abs() < 2.0), "{want:?} frames: {lens:?}");
+}
+
+/// Diagnostic (ignored): Theta's pad (instrument 6) at pitches 0.5 and 2, ours and the pitch-1 render resampled,
+/// written to /tmp/padp/*.f32 for comparison.
+#[test]
+#[ignore]
+fn dump_pad_pitches() {
+    use unisynth::osc::record::{CombRun, Pitch, AUX_LEN};
+    let m = map("quad-theta");
+    let g = m.samples.iter().find(|e| e.instrument == 6).and_then(|e| e.generated.clone()).unwrap();
+    let bytes = encode(&g.engine, &g.params, crate::cauldron::R).unwrap();
+    let r = Rec::parse(&bytes, kind_of(&g.engine).unwrap()).unwrap();
+    let mut aux = vec![0.0f32; AUX_LEN];
+    r.aux(&mut aux);
+    let run = |p: Pitch| {
+        let mut st = r.entry();
+        let mut lines = vec![0.0f32; r.lines()];
+        let mut comb = CombRun { lines: &mut lines, pos: 0 };
+        (0..r.frames).map(|_| r.value(r.frame(&mut st, &mut comb, &aux, p))).collect::<Vec<f32>>()
+    };
+    std::fs::create_dir_all("/tmp/padp").unwrap();
+    let put = |n: &str, v: &[f32]| std::fs::write(format!("/tmp/padp/{n}.f32"), v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let one = run(Pitch::ONE);
+    put("one", &one);
+    for (n, k) in [("half", 0.5), ("double", 2.0)] {
+        put(&format!("{n}-kf1"), &run(Pitch::new(k, 1.0)));
+        put(&format!("{n}-kf0"), &run(Pitch::new(k, 0.0)));
+        // the original: the pitch-1 sample read at k frames per frame
+        let rs: Vec<f32> = (0..r.frames as usize).map(|i| {
+            let x = i as f64 * k;
+            let j = x as usize;
+            if j + 1 >= one.len() { 0.0 } else { (one[j] as f64 * (1.0 - x.fract()) + one[j + 1] as f64 * x.fract()) as f32 }
+        }).collect();
+        put(&format!("{n}-resampled"), &rs);
+    }
+    eprintln!("frames {} rate {}", r.frames, r.rate);
 }

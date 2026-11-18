@@ -347,6 +347,104 @@ feature/module gating.
     before its last frames. Frames outside the generator's output are excluded from parity.
   - **Instrument 21** is empty in the XM (the program generates it): no entry.
 
+### D10. Synth playback (listening, task 7.2, decided 2026-11-12)
+
+Listening to the faithful build: the generators sounded sampled, as in the original, where the intro rendered each
+sample once and the tracker resampled it, so pitch, filter sweeps, steps and envelopes moved together, at 8 bits. The
+user chose to replace that with synth playback (no optional faithful mode, no song-level parity):
+
+- **Reference rate.** Each record carries `f32` rate (Hz) in the header (layout version 2; version 1 is rejected): the
+  playback rate its sample holds longest in the song (sum of tick frames per 0.01 Hz bin, converter). The generator
+  always runs at that rate: `tick` = rate / song rate call frames per output frame, through the clocked resampler.
+  The most-played note sounds as the original did, apart from the rounding.
+- **Pitch.** `r` = slot pitch × 256 / rate (the note, transpose, bend and the slot's own tuning). It multiplies only the
+  oscillators' phase steps: the phrase voice's phase step (`pitch·r`), the pad's per-partial step (closed form: a
+  position advancing by `r`, in `Gen::b`), the chirp's `r/v`, the stack's partial steps, the sine mix's `32·r`, the
+  noise burst's table read (position in `Gen::b`). Time state (steps, gates, slides, cutoff rises, LFO and vibrato
+  phases, gains, comb delays) does not depend on `r`. The noise generators stay one draw per call frame.
+- **No rounding.** The output is the generator's value clamped to the 8-bit range, / 128. The original's integer
+  stores at the output (`clip8`'s return, the chirp's clamp) go; the clamps of the filter state stay. At `r` = 1 the
+  values stored as the original stored them are its frames: the frame-level parity (D7.1) runs there, 54/54.
+- **Forward only.** A run's state now depends on the pitch it ran at, so a backward pass cannot be served as the
+  reversed forward run: every record plays its backward runs forward (as the comb records already did). The blocks and
+  the paced backward fill go; the snapshots and the loop-start anchor stay (their time state is pitch-independent;
+  their phases are the pitch they ran at). A seek replays at the note's pitch, given at the note-on.
+- **Converter timing.** A record key's trigger paths are computed at its reference rate (every tick's rate replaced),
+  so loop runs and sample ends keep the reference note's timing at every pitch; the pitch classes and bend lanes are
+  unchanged and become `r`.
+- **Consequences.** Song-level parity against the original no longer applies (the report keeps the rows for
+  reading); frame parity holds at `r` = 1 only. Pool per voice shrinks by the 2 KB of blocks.
+
+### D11. Key follow and the shared reverb bus (listening, 2026-11-15)
+
+Listening to D10: the original had more bass, and the songs had many identical devices.
+
+- **Key follow.** In the original a low note slowed the whole sample, its filters and formants too; D10 kept the
+  filters at the reference rate, so low notes stayed bright (Theta: 125–250 Hz up to 0.8 dB under, 16 kHz 1.4 dB
+  over the original). The record filters are two-pole loops `vel = (in − g·out)/den + k·vel; out += vel`, resonance
+  about `√(g/den)`: at time scale `s` the denominator goes over `s²` (floored at `min(den, g/2)` for stability), the
+  loss `1 − k` times `s`, a differentiator's factor and Pure's added velocity over `s`. `s = r^p` with `p` the slot's
+  shape 0 (0–1, modulatable; the converter writes 1); the pad's vibrato filter (time, not pitch) does not follow.
+  At `s` = 1 the original's arithmetic runs unchanged (the frame parity holds). Published Theta: 125 Hz −0.41 dB,
+  16 kHz +1.02 dB (tilt 2.1 → 1.4 dB).
+- **Shared reverb bus.** The compact layout gives every layered track the same freeverb (`compact::REVERB`, 12 %
+  wet): Theta 28, Pure 29. Freeverb is linear (no freeze), so `(1 − w)·x + w·W(x)` per track equals the track to the
+  master at `1 − w` plus a fully wet bus receiving it at `w`: `compact::share_reverb`, every XM conversion with two or
+  more such tracks (Fudge, the three TBL songs too: renders within one 16-bit step, TBL identity re-recorded, the
+  layered layout unchanged). Tracks that overlap in time stay apart: their volume, pan and bend lanes are per track.
+
+### D12. Fewer tracks: silent tails and louder doubles (listening, 2026-11-16)
+
+Too many devices in Quad: the extra tracks per instrument (Theta 21, Pure 24) came from notes overlapping on other
+channels. Measured (a packing probe): Theta 2 blocked by a silent tail (a pad chord at volume 0, still held), 8 by
+the same note restarted on another channel 0.1–0.2 s later (louder, or both fading in from silence, which the
+"lower first-tick volume" echo rule missed), 11 real chords/octaves; Pure 0, 8, 16.
+
+- `compact::trim_silent` (compact layout only): a note ends at its last heard tick when silent from there. Exact.
+- `compact::layers`: a same-note copy on another channel while the kept one sounds (≤ 2.5 s) is an echo tap at any
+  level, its gain the first-tick ratio (or the loudest ticks' when the kept one starts silent). Approximate, as the
+  TBL taps: the track's tap pattern is its most common one.
+- Theta 52 → 40 tracks, 73 → 57 devices; Pure 63 → 55, 90 → 82; TBL and Fudge also lose doubles (release layout;
+  TBL identity re-recorded, the layered layout unchanged). Release renders vs the original: Theta −0.71 → −0.95 dB,
+  Pure +0.64 → +0.60 dB.
+- Real chords stay on their own tracks: their volume, pan and bend lanes are per XM channel.
+
+### D13. Ping-pong passes play backward (listening, 2026-11-16)
+
+D10 played a backward pass forward from its lowest frame: on Theta's pads (ping-pong loops over nearly the whole
+50 000-frame sample) every turn restarted the sweep at the loop start, the bright part, where the original's sweep ran
+back down. A record without a comb now plays backward again: the run keeps two blocks of `S` (1024) output values per
+voice (`run_need`: 8 KiB); a forward run writes what it plays, so a turn reads the last frames reversed and replays
+nothing; going down, the next lower block fills ahead from its snapshot, two steps per frame (one block's fill
+finishes at once only when a backward run starts in a block's last frames). Comb records stay forward (D9). The
+converter marks those records seekable again (`tone_events` writes the backward byte at the pass's top).
+
+### D14. Time follow (listening, 2026-11-16)
+
+D10 fixed the time base (only the oscillators followed the note); the original slowed or sped up the whole sample:
+Theta's pad, playing octaves apart, swept twice as fast as the original on the low notes, its loop turning twice as
+often (heard as restarts) and brighter. A record slot's shape 1 is now **time follow** `q` (0–1,
+`shape::REC_TIME_FOLLOW`): with `r` the slot pitch over the reference rate, the run's clock is `tick·r^q`
+(`osc::record_clock`), the generator's pitch `r^(1−q)` (key follow then applies to that pitch). At `q` = 1 the pitch is
+exactly 1: the original's sample at the note's speed, unrounded, through the clocked resampler (its reconstruction
+low-pass below one call frame per output frame). The converter writes `q` = 1 and times each trigger at its own
+playback rate again (`reference_rates` still sets the header rate, the pitch-1 rate of `q` < 1). Theta's pad solo
+against the original (34–36 s): spectral centroid 983/730 Hz against 985/741 (D10: 946/895, the strongest partial an
+octave off).
+
+### D15. The pitch-1 cache (CPU, 2026-11-16)
+
+With time follow 1 (D14) every record runs at pitch exactly 1, so its values never depend on the note: each voice
+recomputed the same sample on every note, loop turn and backward pass (profile: the truncating f32 stores `f32t`
+and the filters, about 45 % of a Pure render). Each run now keeps a cache of its generator's values before the comb,
+`frames` floats from the pool (Theta 14.4 MB pool, Pure 33.3 MB, from 10.5 and 23.1), filled as runs first reach them
+(`front`, the state at the watermark `known`; a seek past it computes the frames between once). At pitch 1 a note-on
+replays nothing and every frame reads the cache, forward or backward; a comb record's comb still runs live on the
+cached values (its lines carry over, D9). Another pitch runs live as before. The renders are byte-identical.
+Host (`release`, size): Theta 103 → 22 s, Pure 142 → 39 s for about 270 s of audio. The browser engine (`synth.wasm`,
+first 60 s, cache still filling): Theta 21 → 10 % of a core, Pure 67 → 16 %. Building it for speed (`opt-level 3`)
+would add 1.5–3 points for 240 KB more: it stays on `release`.
+
 ## Risks / Trade-offs
 
 - **Frozen once published:** the positions, the record layout and the snapshot interval. Mitigation: this review
